@@ -156,11 +156,15 @@ export interface BcPixelInstallCardText {
 
 /**
  * The install card texts of §D.3. `chainPending` = the install step is still `running` although the job shown is
- * terminal (the short gap between two jobs of the chain, §C.7): the card reads as "refreshing, will install again".
+ * terminal (the short gap between two jobs of the chain, §C.7): after the failed apply #1 the card reads as
+ * "refreshing, will install again"; after a `completed` `mssgSync` the refresh is done, so §D.3 gives no extra text (BUG-119).
  */
 export function bcPixelInstallCardText(job: Pick<PixelJobView, 'type' | 'status' | 'error'>, chainPending = false): BcPixelInstallCardText {
   const none: BcPixelInstallCardText = { note: null, failedTitle: null, failedDetail: null }
-  if (chainPending) return { ...none, note: BC_PIXEL_INSTALL_TEXT.syncOpen }
+  if (chainPending) {
+    if (job.type === 'mssgSync' && job.status === 'completed') return none
+    return { ...none, note: BC_PIXEL_INSTALL_TEXT.syncOpen }
+  }
   const failed = job.status === 'failed' || job.status === 'cancelled'
   if (job.type === 'mssgSync') {
     if (isPixelJobOpen(job)) return { ...none, note: BC_PIXEL_INSTALL_TEXT.syncOpen }
