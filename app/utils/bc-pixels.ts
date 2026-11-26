@@ -35,7 +35,8 @@ export const BC_PIXEL_LINK_MAX = 200
 
 export const BC_PIXEL_CONFLICT_TEXT: Record<BcPixelConflictReason, string> = {
   siteGone: 'เว็บนี้ไม่อยู่บน mssg แล้ว',
-  siteUnpublished: 'เว็บนี้ยังไม่เผยแพร่ — เผยแพร่เว็บก่อน',
+  // v1.14 §A.3 (FEAT-106) — the create modal's button "ดึงข้อมูล mssg ใหม่" re-reads a site published meanwhile
+  siteUnpublished: 'เว็บนี้ยังไม่เผยแพร่ — เผยแพร่เว็บก่อน ถ้าเผยแพร่แล้วให้กด “ดึงข้อมูล mssg ใหม่”',
   workspaceMismatch: 'เว็บและบัญชี TikTok ต้องอยู่ workspace เดียวกัน',
   noOrg: 'ไม่พบ Business Center นี้ในบัญชี — กด Sync ก่อน',
   orgMissing: 'Business Center นี้ไม่อยู่ในบัญชีแล้ว',
@@ -131,6 +132,47 @@ export function bcPixelInstallErrorText(code: string | null | undefined): string
   if (!code) return 'งานไม่สำเร็จ'
   if (BC_PIXEL_ERROR_TEXT[code] || BC_PIXEL_GENERIC_ERROR_CODES.includes(code)) return bcPixelErrorText(code)
   return mssgErrorText(code)
+}
+
+/**
+ * v1.14 §D.3 (FEAT-106) — the install card of the automatic chain (apply → conflict → `mssgSync` → apply once more).
+ * `jobs.install` is the chain's latest job, so its type may be `mssgSync`.
+ */
+export const BC_PIXEL_INSTALL_TEXT = {
+  syncOpen: 'เว็บบน mssg เปลี่ยนจากข้อมูลที่ระบบมี — กำลังดึงข้อมูล mssg ใหม่ แล้วจะใส่โค้ดอีกครั้งอัตโนมัติ',
+  syncFailed: 'ดึงข้อมูล mssg ใหม่ไม่สำเร็จ — กด “ใส่โค้ด pixel” อีกครั้ง',
+  conflictRetried: 'เว็บบน mssg ถูกแก้ระหว่างที่ระบบใส่โค้ด — ระบบดึงข้อมูลใหม่และลองอีกครั้งแล้วยังไม่สำเร็จ กด “ใส่โค้ด pixel” อีกครั้ง'
+} as const
+
+export interface BcPixelInstallCardText {
+  /** extra line of an open card (under the progress line) */
+  note: string | null
+  /** replaces the error line of a failed card */
+  failedTitle: string | null
+  /** second line of a failed card (the mssg error text of the job's code) */
+  failedDetail: string | null
+}
+
+/**
+ * The install card texts of §D.3. `chainPending` = the install step is still `running` although the job shown is
+ * terminal (the short gap between two jobs of the chain, §C.7): the card reads as "refreshing, will install again".
+ */
+export function bcPixelInstallCardText(job: Pick<PixelJobView, 'type' | 'status' | 'error'>, chainPending = false): BcPixelInstallCardText {
+  const none: BcPixelInstallCardText = { note: null, failedTitle: null, failedDetail: null }
+  if (chainPending) return { ...none, note: BC_PIXEL_INSTALL_TEXT.syncOpen }
+  const failed = job.status === 'failed' || job.status === 'cancelled'
+  if (job.type === 'mssgSync') {
+    if (isPixelJobOpen(job)) return { ...none, note: BC_PIXEL_INSTALL_TEXT.syncOpen }
+    if (failed) {
+      const detail = job.error ? bcPixelInstallErrorText(job.error) : job.status === 'cancelled' ? 'งานถูกยกเลิก' : null
+      return { ...none, failedTitle: BC_PIXEL_INSTALL_TEXT.syncFailed, failedDetail: detail }
+    }
+    return none
+  }
+  if (job.type === 'mssgApply' && job.status === 'failed' && job.error === 'mssgConflict') {
+    return { ...none, failedTitle: BC_PIXEL_INSTALL_TEXT.conflictRetried }
+  }
+  return none
 }
 
 // ── run texts (§7.3) ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -236,6 +278,21 @@ export const BC_PIXEL_TOAST = {
   runNotActive: 'pixel ยังไม่เขียว',
   runFailed: 'ทำให้ pixel เขียวไม่สำเร็จ'
 } as const
+
+/** v1.14 §D.2 (FEAT-106) — the create modal's "ดึงข้อมูล mssg ใหม่" (`bpx-create-mssg-sync*`) */
+export const BC_PIXEL_MSSG_SYNC_TEXT = {
+  button: 'ดึงข้อมูล mssg ใหม่',
+  syncing: 'กำลังดึงข้อมูล mssg…',
+  hint: 'เลือกเว็บก่อน',
+  done: 'ดึงข้อมูล mssg ใหม่แล้ว',
+  failed: 'ดึงข้อมูล mssg ใหม่ไม่สำเร็จ',
+  notFound: 'ไม่พบบัญชี mssg'
+} as const
+
+/** "ดึงข้อมูล mssg ใหม่ไม่สำเร็จ — <mssg error text>" (the detail only when there is one) */
+export function bcPixelMssgSyncFailedText(detail: string | null | undefined): string {
+  return detail ? `${BC_PIXEL_MSSG_SYNC_TEXT.failed} — ${detail}` : BC_PIXEL_MSSG_SYNC_TEXT.failed
+}
 
 // ── fixed UI texts (spec "UI behaviour") ─────────────────────────────────────────────────────────────────────────────
 

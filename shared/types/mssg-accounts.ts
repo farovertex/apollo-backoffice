@@ -167,6 +167,8 @@ export type MssgConflictReason
     | 'conflictPending'
     | 'noConflict'
     | 'quotaReached'
+    // FEAT-100 api.md D2 — the bound browser profile row no longer exists (relogin / sync / site jobs)
+    | 'profileMissing'
 
 /** FEAT-101 — 403 `{ error: 'forbidden', reason }` (contract §4.3: delete website only in the actor's own area) */
 export type MssgForbiddenReason = 'ownAreaOnly'
