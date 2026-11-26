@@ -141,7 +141,8 @@ export function bcPixelInstallErrorText(code: string | null | undefined): string
 export const BC_PIXEL_INSTALL_TEXT = {
   syncOpen: 'เว็บบน mssg เปลี่ยนจากข้อมูลที่ระบบมี — กำลังดึงข้อมูล mssg ใหม่ แล้วจะใส่โค้ดอีกครั้งอัตโนมัติ',
   syncFailed: 'ดึงข้อมูล mssg ใหม่ไม่สำเร็จ — กด “ใส่โค้ด pixel” อีกครั้ง',
-  conflictRetried: 'เว็บบน mssg ถูกแก้ระหว่างที่ระบบใส่โค้ด — ระบบดึงข้อมูลใหม่และลองอีกครั้งแล้วยังไม่สำเร็จ กด “ใส่โค้ด pixel” อีกครั้ง'
+  // v1.14.1 — neutral: also true with the chain switched off or when the sync could not start
+  conflictRetried: 'เว็บบน mssg ถูกแก้ระหว่างที่ระบบใส่โค้ด ระบบล้างร่างของตัวเองแล้ว — กด “ใส่โค้ด pixel” อีกครั้ง'
 } as const
 
 export interface BcPixelInstallCardText {
