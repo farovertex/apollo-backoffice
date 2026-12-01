@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * FEAT-084 (spec "UI behaviour → Dashboard", AC-18) — `rd-balance`, the "ยอดคงเหลือ" item of the dashboard hero:
+ * FEAT-084 (spec "UI behaviour → Dashboard", AC-18) — `rd-balance`, the "ยอดคงเหลือ" card next to the "ต้องดู" block of the dashboard's `ตอนนี้` tab (slot `balance` of `ReportPerformanceNowBlock`):
  * line 1 `rd-balance-thb` "รวม ≈ ฿ 123,456" from `now.balanceThb.amount` (the `≈` only when `estimated`), line 2
  * `rd-balance-breakdown` the per-currency breakdown `100,000.00 THB · 700.00 USD` from `now.balance[]`, plus a
  * yellow `+n ?` for `balanceThb.unconverted[]`.
@@ -53,8 +53,8 @@ const accounts = computed(() => balances.value.reduce((acc, b) => acc + b.accoun
 </script>
 
 <template>
-  <div
-    class="col-span-2 flex min-w-0 flex-col lg:col-span-1"
+  <dl
+    class="flex min-w-0 flex-col gap-0.5 rounded-lg border border-default p-3"
     data-testid="rd-balance"
     :data-thb="balanceThb?.amount ?? ''"
     :data-estimated="balanceThb ? String(balanceThb.estimated) : ''"
@@ -86,5 +86,5 @@ const accounts = computed(() => balances.value.reduce((acc, b) => acc + b.accoun
         data-testid="money-unconverted"
       >{{ unconvertedMarker(unconverted) }}</span>
     </dd>
-  </div>
+  </dl>
 </template>

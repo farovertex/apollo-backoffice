@@ -6,8 +6,7 @@
  *   Cost/Reg, Cost/Dep, Avg deposit, Dep/Reg % (`ftdConversionPct`) and Dep/Budget % (`depPerBudgetPct`, the
  *   same ×100 percent as `/reports/utm` — TASK-dep-budget-pct 2026-10-30, before that a plain ratio printed
  *   with 2 decimals). Every divisor that is 0 / null / not finite → `null` → `—`.
- * - Funnel step % (dashboard): `next / prev × 100`, `null` when `prev` is 0.
- * - Small shared pieces of the two pages: URL parsing of `workspaceId`, Thai date of a row, the account name.
+ *  * - Small shared pieces of the two pages: URL parsing of `workspaceId`, Thai date of a row, the account name.
  */
 import type { PerfAccountRef, PerfAccountState } from '#shared/types/report-performance'
 
@@ -60,12 +59,6 @@ export function perfRatios(input: PerfRatioInput | null | undefined): PerfRatios
     depRegPct: ftdConversionPct(input.depositors, input.registers),
     depPerBudget: depPerBudgetPct(input.depositAmount, input.spend)
   }
-}
-
-/** one funnel step's share of the previous step, in percent points; `null` when the previous is 0 */
-export function funnelStepPct(next: number | null | undefined, prev: number | null | undefined): number | null {
-  const r = ratio(next, prev)
-  return r === null ? null : r * 100
 }
 
 /**
