@@ -1,28 +1,24 @@
 <script setup lang="ts">
 /**
- * FEAT-069 — the chart card of `/reports/dashboard` (`rd-chart`, spec "UI behaviour → /reports/dashboard" 3):
- * the toggle `rd-chart-daily` / `rd-chart-hourly` (URL `?chart=`, owned by the page), the legend
- * `rd-chart-legend`, two unovis panels and the `<details>` table `rd-chart-table` with the same numbers.
+ * The chart card of the Dashboard (`rd-chart`; FEAT-069): the legend `rd-chart-legend`, two unovis panels and the
+ * `<details>` table `rd-chart-table` with the same numbers. The page picks the view, there is no toggle any more:
  *
- * - daily: spend (bars) + deposit amount (line) on the money panel, registers + depositors on the count panel;
- * - hourly: today's cumulative spend on the money panel, clicks + conversions on the count panel — only when
- *   `hourly !== null`; otherwise the hourly button is disabled with the title "มีเฉพาะเมื่อช่วงรวมวันนี้".
+ * - `mode="hourly"` (tab `ตอนนี้`, "วันนี้รายชั่วโมง"): today's cumulative spend on the money panel, clicks +
+ *   conversions on the count panel — only when `hourly !== null` (the range includes today); otherwise the
+ *   empty box says "มีเฉพาะเมื่อช่วงรวมวันนี้" (`rd-chart-empty`);
+ * - `mode="daily"` (tab `ผลงาน`, "รายวัน"): spend (bars) + deposit amount (line) on the money panel,
+ *   registers + depositors on the count panel.
  */
-import type { DashboardChart, DashboardDailyPoint, DashboardHourlyPoint } from '#shared/types/report-dashboard'
+import type { DashboardDailyPoint, DashboardHourlyPoint } from '#shared/types/report-dashboard'
 import type { DashChartPoint, DashChartSeries } from './Chart.client.vue'
 
 const props = defineProps<{
-  chart: DashboardChart
+  mode: 'daily' | 'hourly'
   daily: DashboardDailyPoint[]
   hourly: DashboardHourlyPoint[] | null
 }>()
 
-defineEmits<{ chart: [value: DashboardChart] }>()
-
 const HOURLY_OFF = 'มีเฉพาะเมื่อช่วงรวมวันนี้'
-
-/** what is drawn: `?chart=hourly` without hourly data shows the daily view */
-const mode = computed<DashboardChart>(() => (props.chart === 'hourly' && props.hourly ? 'hourly' : 'daily'))
 
 /** fixed hues (indigo / emerald / sky / amber — the to-the-mars palette) so the four series never share a colour */
 const C = {
@@ -34,14 +30,14 @@ const C = {
   conversions: '#f59e0b'
 }
 
-const moneySeries = computed<DashChartSeries[]>(() => mode.value === 'daily'
+const moneySeries = computed<DashChartSeries[]>(() => props.mode === 'daily'
   ? [
       { key: 'spend', label: 'Spend', color: C.spend, kind: 'bar' },
       { key: 'depositAmount', label: 'ยอดฝาก', color: C.deposit, kind: 'line' }
     ]
   : [{ key: 'spend', label: 'Spend สะสม', color: C.spend, kind: 'line' }])
 
-const countSeries = computed<DashChartSeries[]>(() => mode.value === 'daily'
+const countSeries = computed<DashChartSeries[]>(() => props.mode === 'daily'
   ? [
       { key: 'registers', label: 'คนสมัคร', color: C.registers, kind: 'line' },
       { key: 'depositors', label: 'คนฝาก', color: C.depositors, kind: 'line' }
@@ -57,7 +53,7 @@ function hourLabel(h: number): string {
   return `${String(h).padStart(2, '0')}:00`
 }
 
-const points = computed<DashChartPoint[]>(() => mode.value === 'daily'
+const points = computed<DashChartPoint[]>(() => props.mode === 'daily'
   ? props.daily.map(d => ({
       label: formatRangeDay(d.day).replace(/ \d{4}$/, ''),
       values: { spend: d.spend, depositAmount: d.depositAmount, registers: d.registers, depositors: d.depositors }
@@ -67,7 +63,7 @@ const points = computed<DashChartPoint[]>(() => mode.value === 'daily'
       values: { spend: p.spend, clicks: p.clicks, conversions: p.conversions, impressions: p.impressions }
     })))
 
-const tableCols = computed(() => mode.value === 'daily'
+const tableCols = computed(() => props.mode === 'daily'
   ? [
       { key: 'spend', label: 'Spend', dec: true },
       { key: 'impressions', label: 'Impr', dec: false },
@@ -84,7 +80,7 @@ const tableCols = computed(() => mode.value === 'daily'
       { key: 'conversions', label: 'Conv', dec: false }
     ])
 
-const tableRows = computed(() => mode.value === 'daily'
+const tableRows = computed(() => props.mode === 'daily'
   ? props.daily.map(d => ({ key: d.day, label: formatRangeDay(d.day), values: d as unknown as Record<string, number> }))
   : (props.hourly ?? []).map(p => ({ key: String(p.h), label: hourLabel(p.h), values: p as unknown as Record<string, number> })))
 </script>
@@ -96,47 +92,18 @@ const tableRows = computed(() => mode.value === 'daily'
     :data-mode="mode"
     :data-points="points.length"
   >
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div
-        role="group"
-        aria-label="มุมมองกราฟ"
-        class="flex gap-1"
-        data-testid="rd-chart-toggle"
-      >
-        <UButton
-          label="รายวัน"
-          size="xs"
-          :color="mode === 'daily' ? 'primary' : 'neutral'"
-          :variant="mode === 'daily' ? 'soft' : 'ghost'"
-          :aria-pressed="mode === 'daily'"
-          data-testid="rd-chart-daily"
-          @click="$emit('chart', 'daily')"
-        />
-        <UButton
-          label="วันนี้รายชั่วโมง"
-          size="xs"
-          :color="mode === 'hourly' ? 'primary' : 'neutral'"
-          :variant="mode === 'hourly' ? 'soft' : 'ghost'"
-          :aria-pressed="mode === 'hourly'"
-          :disabled="hourly === null"
-          :title="hourly === null ? HOURLY_OFF : undefined"
-          data-testid="rd-chart-hourly"
-          @click="$emit('chart', 'hourly')"
-        />
-      </div>
-      <div class="flex items-center gap-2">
-        <ul class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted" data-testid="rd-chart-legend">
-          <li v-for="s in legend" :key="s.key + s.label" class="flex items-center gap-1">
-            <span
-              class="inline-block shrink-0"
-              :class="s.kind === 'bar' ? 'size-2.5 rounded-sm' : 'h-0.5 w-3'"
-              :style="{ background: s.color }"
-            />
-            {{ s.label }}
-          </li>
-        </ul>
-        <ReportsInfoHint id="rd-chart" :text="REPORT_HELP['rd-chart']!" />
-      </div>
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      <ul class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted" data-testid="rd-chart-legend">
+        <li v-for="s in legend" :key="s.key + s.label" class="flex items-center gap-1">
+          <span
+            class="inline-block shrink-0"
+            :class="s.kind === 'bar' ? 'size-2.5 rounded-sm' : 'h-0.5 w-3'"
+            :style="{ background: s.color }"
+          />
+          {{ s.label }}
+        </li>
+      </ul>
+      <ReportsInfoHint id="rd-chart" :text="REPORT_HELP['rd-chart']!" />
     </div>
 
     <div
@@ -144,7 +111,7 @@ const tableRows = computed(() => mode.value === 'daily'
       class="flex h-44 items-center justify-center rounded-lg border border-dashed border-default text-sm text-muted"
       data-testid="rd-chart-empty"
     >
-      ยังไม่มีข้อมูลสำหรับช่วงนี้
+      {{ mode === 'hourly' && hourly === null ? HOURLY_OFF : 'ยังไม่มีข้อมูลสำหรับช่วงนี้' }}
     </div>
     <template v-else>
       <ReportDashboardChart

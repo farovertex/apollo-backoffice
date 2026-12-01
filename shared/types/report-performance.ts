@@ -206,6 +206,3 @@ export interface PerformanceResponse {
   /** FEAT-084 §2.2 */
   fx?: FxReportBlock
 }
-
-/** `?tab=` of `/reports/performance` (default `day`, omitted from the URL) */
-export type PerfTab = 'day' | 'workspace' | 'utm' | 'account'

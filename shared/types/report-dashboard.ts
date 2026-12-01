@@ -132,5 +132,5 @@ export interface DashboardNowResponse {
   accounts: { total: number, loggedIn: number, loggedOut: number, needsHuman: number, disabled: number, unknown: number }
 }
 
-/** `?chart=` of `/reports/dashboard` (default `daily`, omitted from the URL) */
-export type DashboardChart = 'daily' | 'hourly'
+/** `?tab=` of `/` — `now` = what needs fixing right now, `perf` = who / which UTM pays off. The default is the role's (Admin `now`, GOD `perf`) and is omitted from the URL */
+export type DashboardTab = 'now' | 'perf'

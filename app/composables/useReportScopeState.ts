@@ -2,13 +2,14 @@
  * FEAT-069 — the URL state shared by `/reports/performance` and `/reports/dashboard` (spec "UI behaviour →
  * Shared", contract §6): `range` / `from` / `to` through the FEAT-065 helpers, `workspaceId` (GOD only — an
  * Admin's `?workspaceId=` is ignored and never sent, the picker is not rendered) and one extra enum key per
- * page (`tab` / `chart`), whose default is omitted from the URL and whose unknown values fall back.
+ * page (`tab` / `chart` / `by`), whose default is omitted from the URL and whose unknown values fall back.
+ * The default may depend on the role (`fallback` as a function of `isGod`, e.g. the Dashboard's `?tab=`).
  */
 import type { FetchError } from 'ofetch'
 import type { ApiErrorBody } from '#shared/types/auth'
 import type { ReportRange } from '#shared/types/reports'
 
-export function useReportScopeState<V extends string>(extra: { key: string, values: readonly V[], fallback: V }) {
+export function useReportScopeState<V extends string>(extra: { key: string, values: readonly V[], fallback: V | ((ctx: { isGod: boolean }) => V) }) {
   const route = useRoute()
   const router = useRouter()
   const auth = useAuth()
@@ -18,9 +19,12 @@ export function useReportScopeState<V extends string>(extra: { key: string, valu
   const rangeInvalid = computed(() => reportRangeInvalid(rangeState.value))
   const workspaceId = computed(() => (isGod.value ? parseWorkspaceId(route.query) : ''))
 
+  /** the value an absent / unknown `?<key>=` stands for (omitted from the URL when picked) */
+  const extraFallback = computed<V>(() => (typeof extra.fallback === 'function' ? extra.fallback({ isGod: isGod.value }) : extra.fallback))
+
   const extraValue = computed<V>(() => {
     const raw = route.query[extra.key]
-    return typeof raw === 'string' && (extra.values as readonly string[]).includes(raw) ? (raw as V) : extra.fallback
+    return typeof raw === 'string' && (extra.values as readonly string[]).includes(raw) ? (raw as V) : extraFallback.value
   })
 
   function setQuery(patch: Record<string, string | undefined>) {
@@ -41,7 +45,7 @@ export function useReportScopeState<V extends string>(extra: { key: string, valu
   }
 
   function setExtra(value: V) {
-    setQuery({ [extra.key]: value === extra.fallback ? undefined : value })
+    setQuery({ [extra.key]: value === extraFallback.value ? undefined : value })
   }
 
   /** range part + `workspaceId` of a request */

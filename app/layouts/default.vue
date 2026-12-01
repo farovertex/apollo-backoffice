@@ -169,15 +169,6 @@ const links = computed(() => [[{
         open.value = false
       }
     }, {
-      // FEAT-069 — performance (port of to-the-mars' My/Team Performance), directly after UTM; same role gate.
-      // The FEAT-069 dashboard that followed it is the first item now (TASK-dashboard-home, `/`).
-      label: 'Performance',
-      icon: 'i-lucide-gauge',
-      to: '/reports/performance',
-      onSelect: () => {
-        open.value = false
-      }
-    }, {
       // FEAT-089 — post performance report, directly after Performance; same role gate (spec "UI behaviour")
       label: 'Posts',
       icon: 'i-lucide-clapperboard',
