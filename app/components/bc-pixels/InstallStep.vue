@@ -7,6 +7,12 @@
  * the site editor (`bpx-install-editor-link`), the mssg apply path's own conflicts (e.g. `jobInProgress`, a mssg
  * job of the account runs) come through the same way. When the site already carries another TikTok id it is
  * shown before the press (`bpx-install-overwrite`, last 4), since install overwrites it (A10).
+ *
+ * FEAT-106 (v1.14 §C.7, §D.3): one press may run a chain — apply → `mssgConflict` → automatic `mssgSync` → one more
+ * apply. `jobs.install` is the chain's latest job (`bpx-job-install[data-type]`), `steps.install` stays `running` and
+ * `busy` stays true until the chain ends, also in the short gap between two jobs (`chainPending`: the card reads as
+ * still running, no install / retry button). The panel's 2 s poll follows `busy` (`pixelNeedsPoll`), so it runs
+ * through the whole chain whatever `jobs.install` holds. Card texts: `bcPixelInstallCardText`.
  */
 import type { PixelView, PixelViewResponse } from '#shared/types/bc-pixels'
 
@@ -33,6 +39,11 @@ watch(() => props.pixel.id, () => {
 
 const job = computed(() => props.pixel.jobs.install)
 const jobOpen = computed(() => isPixelJobOpen(job.value))
+/** the chain is between two jobs: the step still runs although the job shown is terminal (§C.7) */
+const chainPending = computed(() => !!job.value && !jobOpen.value && props.pixel.steps.install === 'running')
+/** the install step itself is in progress (its job is open, or the chain continues) */
+const installRunning = computed(() => jobOpen.value || props.pixel.steps.install === 'running')
+const cardText = computed(() => job.value ? bcPixelInstallCardText(job.value, chainPending.value) : null)
 const showJob = computed(() => {
   const j = job.value
   if (!j) return false
@@ -53,7 +64,7 @@ const viewBlocked = computed<{ reason: string, message: string } | null>(() => {
 const blocked = computed(() => conflict.value ?? viewBlocked.value)
 
 const disabled = computed(() =>
-  props.pixel.superseded || !!viewBlocked.value || jobOpen.value || posting.value
+  props.pixel.superseded || !!viewBlocked.value || installRunning.value || posting.value
 )
 
 async function install() {
@@ -118,7 +129,7 @@ async function install() {
       </div>
 
       <UButton
-        v-if="!jobOpen"
+        v-if="!installRunning"
         :label="BC_PIXEL_TEXT.install"
         icon="i-lucide-code-xml"
         color="primary"
@@ -135,7 +146,9 @@ async function install() {
       kind="install"
       :job="job"
       :error-text="bcPixelInstallErrorText"
-      :retryable="!pixel.superseded && !pixel.installed && !viewBlocked"
+      :text="cardText"
+      :pending="chainPending"
+      :retryable="!pixel.superseded && !pixel.installed && !viewBlocked && !installRunning"
       :retrying="posting"
       @retry="install"
     />

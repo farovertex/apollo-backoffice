@@ -71,7 +71,9 @@ export const MSSG_CONFLICT_TEXT: Record<MssgConflictReason, string> = {
   confirmRequired: 'ร่างนี้มีการเปลี่ยนที่ย้อนกลับไม่ได้ ต้องยืนยันก่อนบันทึก',
   conflictPending: 'ยังมีค่าที่ขัดกับ mssg ต้องเลือกว่าจะใช้ค่าไหนก่อนบันทึก',
   noConflict: 'ไม่มีค่าที่ขัดกันแล้ว',
-  quotaReached: 'บัญชี mssg นี้สร้างเว็บครบตามแพ็กเกจแล้ว (ตามโควตาที่อ่านล่าสุด) ลบเว็บที่ไม่ใช้หรืออัปเกรดแพ็กเกจที่ mssg ก่อน'
+  quotaReached: 'บัญชี mssg นี้สร้างเว็บครบตามแพ็กเกจแล้ว (ตามโควตาที่อ่านล่าสุด) ลบเว็บที่ไม่ใช้หรืออัปเกรดแพ็กเกจที่ mssg ก่อน',
+  // FEAT-100 api.md D2 (listed by FEAT-106 AC-9 for the pixel create modal)
+  profileMissing: 'ไม่พบโปรไฟล์เบราว์เซอร์ที่ผูกกับบัญชี mssg นี้ แจ้งผู้ดูแลระบบ'
 }
 
 /** FEAT-101 — 403 `reason` → Thai (contract §4.3) */

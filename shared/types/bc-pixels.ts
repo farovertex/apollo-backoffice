@@ -117,6 +117,8 @@ export type BcPixelJobType
     | 'pixelActivate'
     | 'pixelEventVerify'
     | 'mssgApply'
+    /** FEAT-106 (v1.14 §C.7) — the install chain's automatic refresh of the site's mssg account */
+    | 'mssgSync'
 
 export type BcPixelJobStatus = 'pending' | 'waiting' | 'active' | 'completed' | 'failed' | 'cancelled'
 
@@ -153,7 +155,7 @@ export type BcPixelJobResult
     | BcPixelActivateResult
     | BcPixelVerifyResult
 
-/** §2.1 — one shape for the six job types and the install `mssgApply` (10 keys) */
+/** §2.1 — one shape for the six job types and the install `mssgApply` / (v1.14) its chain's `mssgSync` (10 keys) */
 export interface PixelJobView {
   id: string
   type: BcPixelJobType
@@ -163,7 +165,7 @@ export interface PixelJobView {
   error: BcPixelJobErrorCode | string | null
   /** last `error` log line when failed, else the last line */
   lastLog: string | null
-  /** `payload.bcPixel.result` (null for `mssgApply`) */
+  /** `payload.bcPixel.result` (null for `mssgApply` / `mssgSync`) */
   result: BcPixelJobResult | null
   queuePosition: number | null
   createdAt: string
@@ -342,6 +344,8 @@ export interface PixelOptionSite {
   status: string
   accountLabel: string
   workspaceId: string
+  /** FEAT-106 (v1.14 §A.1) — the mssg account that owns the site (target of the modal's "ดึงข้อมูล mssg ใหม่") */
+  mssgAccountId: string
   currentPixel: PixelCurrentRef | null
 }
 export interface PixelOptionsSitesResponse {
@@ -364,7 +368,8 @@ export interface PixelOptionAccount {
 
 /** `GET /bc-pixels/options?siteId=` (7 keys) */
 export interface PixelOptionsSiteResponse {
-  site: { id: string, name: string, url: string, status: string, workspaceId: string }
+  /** v1.14 §A.2 — `mssgAccountId` added (6 keys) */
+  site: { id: string, name: string, url: string, status: string, workspaceId: string, mssgAccountId: string }
   currentPixel: PixelCurrentRef | null
   accounts: PixelOptionAccount[]
   suggestedName: string
