@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /**
- * FEAT-069 — section 3 of `/reports/performance` (`rf-now`): accounts held, advertisers banned, advertisers
- * launching. FEAT-103 v2: the BIG figure of each card is the in-range value (`rf-range-*`, from the response's
- * `inRange`, follows the range picker); the range-independent "now" value (`rf-now-*` `data-value`) is the
- * small `ตอนนี้` line. Then the "ต้องดู" box (always now, marked `ตอนนี้`) (`rf-watch`), rendered only when one of the
+ * FEAT-069 — section 3 of `/reports/performance` (`rf-now`): accounts held. FEAT-103 v2: the BIG figure is
+ * the in-range value (`rf-range-accounts`, from the response's `inRange`, follows the range picker); the
+ * range-independent "now" value (`rf-now-accounts` `data-value`) is the small `ตอนนี้` line.
+ * BUG-120 (human decision 2026-12-02): the banned / launching cards (`rf-now-banned`, `rf-now-launching`
+ * incl. `rf-now-launching-nd`) are gone — the dashboard's delivery block (`rd-banned`, `rd-delivery-launching`)
+ * already shows the same facts on the same tab, and this component is rendered only there. Then the "ต้องดู" box (always now, marked `ตอนนี้`) (`rf-watch`), rendered only when one of the
  * four lists has a count. TASK-dashboard-merge round 2: the box does not grow with the lists — filter chips
  * (`rf-watch-chip-<kind>` with the API `count`, a chip at 0 is disabled), at most 5 rows of the selected kind
  * (severity order, newest first), a footer with the total and "ดูทั้งหมด" (`rf-watch-all`) that opens a slideover
@@ -138,7 +140,8 @@ const slideoverContent = { 'data-testid': 'rf-watch-slideover' } as SlideoverPro
       <span class="text-xs text-muted">ตัวเลขใหญ่ = ในช่วงวันที่เลือก · "ตอนนี้" = สถานะล่าสุด ไม่ขึ้นกับช่วงวัน</span>
     </div>
 
-    <div class="grid grid-cols-1 gap-3" :class="$slots.balance ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'">
+    <!-- accounts + the `balance` slot (2 cards): one column on mobile, two from `sm` — never a lone card on a row -->
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <NuxtLink
         to="/tiktok-accounts"
         class="flex min-w-0 flex-col gap-0.5 rounded-lg border border-default p-3 hover:bg-elevated/50"
@@ -163,58 +166,6 @@ const slideoverContent = { 'data-testid': 'rf-watch-slideover' } as SlideoverPro
         </span>
         <span class="mt-1 border-t border-default pt-1 text-xs text-muted">ตอนนี้ {{ formatInt(now.accounts) }} บัญชี · {{ formatInt(now.advertisers) }} advertiser</span>
       </NuxtLink>
-      <NuxtLink
-        to="/reports/banned"
-        class="flex min-w-0 flex-col gap-0.5 rounded-lg border border-default p-3 hover:bg-elevated/50"
-        data-testid="rf-now-banned"
-        :data-value="now.banned.count"
-      >
-        <span class="flex items-center gap-1 text-xs text-muted">
-          <span>Advertiser ถูกระงับ</span>
-          <ReportsInfoHint id="rf-now-banned" :text="REPORT_HELP['rf-now-banned']!" />
-        </span>
-        <span
-          class="flex flex-wrap items-center gap-x-1"
-          data-testid="rf-range-banned"
-          :data-value="inRange.banned"
-          :data-lifted="inRange.lifted"
-        >
-          <span
-            class="text-xl font-semibold tabular-nums"
-            :class="inRange.banned > 0 ? 'text-error' : 'text-highlighted'"
-          >ระงับ {{ formatInt(inRange.banned) }} · ปลด {{ formatInt(inRange.lifted) }}</span>
-          <ReportsInfoHint id="rf-range-banned" :text="REPORT_HELP['rf-range-banned']!" />
-        </span>
-        <span class="mt-1 border-t border-default pt-1 text-xs text-muted">
-          ตอนนี้ถูกระงับอยู่ <span :class="now.banned.count > 0 ? 'font-semibold text-error' : ''">{{ formatInt(now.banned.count) }}</span> · ดูรายการ →
-        </span>
-      </NuxtLink>
-      <NuxtLink
-        to="/ads-monitor"
-        class="flex min-w-0 flex-col gap-0.5 rounded-lg border border-default p-3 hover:bg-elevated/50"
-        data-testid="rf-now-launching"
-        :data-value="now.launching"
-      >
-        <span class="flex items-center gap-1 text-xs text-muted">
-          <span>Advertiser กำลังยิง</span>
-          <ReportsInfoHint id="rf-now-launching" :text="REPORT_HELP['rf-now-launching']!" />
-        </span>
-        <span
-          class="flex flex-wrap items-center gap-x-1"
-          data-testid="rf-range-launching"
-          :data-value="inRange.launching"
-        >
-          <span class="text-xl font-semibold tabular-nums text-success">{{ formatInt(inRange.launching) }}<span class="ml-1 text-xs font-normal text-muted">advertiser</span></span>
-          <ReportsInfoHint id="rf-range-launching" :text="REPORT_HELP['rf-range-launching']!" />
-        </span>
-        <span class="mt-1 border-t border-default pt-1 text-xs text-muted">ตอนนี้ {{ formatInt(now.launching) }} advertiser</span>
-        <span
-          v-if="now.notDelivering.count > 0"
-          class="text-xs text-warning"
-          data-testid="rf-now-launching-nd"
-        >ตอนนี้ไม่ส่ง {{ formatInt(now.notDelivering.count) }}</span>
-        <span v-else class="text-xs text-muted">ตอนนี้ build คิว {{ formatInt(now.builds.queued) }} · กำลังทำ {{ formatInt(now.builds.running) }}</span>
-      </NuxtLink>
       <slot name="balance" />
     </div>
 
@@ -234,6 +185,7 @@ const slideoverContent = { 'data-testid': 'rf-watch-slideover' } as SlideoverPro
         <span class="text-xs text-muted">รวม {{ formatInt(total) }} รายการ · กดประเภทเพื่อกรอง</span>
       </div>
 
+      <!-- selected chip = neutral solid (inverted fill, AA contrast on the amber box); a warning soft/subtle chip vanishes on bg-warning/5 -->
       <div
         class="mb-2 flex flex-wrap gap-1.5"
         role="group"
@@ -244,8 +196,8 @@ const slideoverContent = { 'data-testid': 'rf-watch-slideover' } as SlideoverPro
           v-for="chip in chips"
           :key="chip.value"
           size="xs"
-          :color="filter === chip.value ? 'warning' : 'neutral'"
-          :variant="filter === chip.value ? 'soft' : 'outline'"
+          color="neutral"
+          :variant="filter === chip.value ? 'solid' : 'outline'"
           :disabled="chip.count === 0"
           :aria-pressed="filter === chip.value"
           :data-testid="`rf-watch-chip-${chip.value}`"
