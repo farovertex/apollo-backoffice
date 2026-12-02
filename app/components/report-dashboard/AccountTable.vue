@@ -8,7 +8,10 @@
  * loaded rows and local (not in the URL): a debounced search (`rd-account-search`: account label / login email,
  * advertiser name / TikTok advertiser id, UTM campaign), status chips (`rd-account-status-<key>`), the checkbox
  * "ซ่อนบัญชีที่ไม่มี spend ในช่วง" (`rd-account-hide-idle`, ON by default; "has spend" = the API's rule for
- * `usedAdvertisers`: RAW spend > 0, i.e. `Σ spendByCurrency` — an unconverted currency still counts), sortable numeric
+ * `usedAdvertisers`: RAW spend > 0, i.e. `Σ spendByCurrency` — an unconverted currency still counts). Under the
+ * ถูกระงับ chip the checkbox is NOT applied (banned advertisers usually have no spend in the range, so ANDing hid
+ * every one of them): all banned rows matching the search are listed, `hiddenIdle` is 0, and the checkbox is shown
+ * disabled with its value kept — it applies again as soon as another chip is picked. sortable numeric
  * headers (`rd-account-sort-<col>`, a click on the active column flips the direction, on another one sorts it
  * descending; nothing picked = the default sort), 50 rows per page (`UPagination`, `rd-account-pagination`) and the
  * caption `rd-account-caption`. The footer totals sum ALL rows matching the filters, not only the page. The page goes
@@ -96,8 +99,10 @@ const searched = computed(() => {
   const q = query.value.trim().toLowerCase()
   return props.rows.filter(r => (status.value === 'all' || r.state === status.value) && matchesSearch(r, q))
 })
-const hiddenIdle = computed(() => (hideIdle.value ? searched.value.filter(r => !hasSpend(r)).length : 0))
-const filtered = computed(() => (hideIdle.value ? searched.value.filter(hasSpend) : searched.value))
+/** the checkbox is not in effect under the ถูกระงับ chip (it keeps its value and applies again on another chip) */
+const idleHidden = computed(() => hideIdle.value && status.value !== 'banned')
+const hiddenIdle = computed(() => (idleHidden.value ? searched.value.filter(r => !hasSpend(r)).length : 0))
+const filtered = computed(() => (idleHidden.value ? searched.value.filter(hasSpend) : searched.value))
 
 const SORT_VALUE: Record<SortCol, (row: DashboardAccountRow) => number | null> = {
   spend: r => r.metrics.spend,
@@ -219,6 +224,9 @@ const footerUnconverted = computed(() => mergeUnconverted(filtered.value.map(r =
       <UCheckbox
         v-model="hideIdle"
         label="ซ่อนบัญชีที่ไม่มี spend ในช่วง"
+        :disabled="status === 'banned'"
+        :class="status === 'banned' ? 'opacity-50' : ''"
+        :title="status === 'banned' ? 'ไม่ใช้กับสถานะถูกระงับ — แสดงทุกบัญชีที่ถูกระงับ' : undefined"
         data-testid="rd-account-hide-idle"
       />
     </div>
