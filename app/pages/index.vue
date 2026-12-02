@@ -14,11 +14,13 @@
  * **three** requests in parallel under one session counter — `GET /reports/dashboard` (range + workspace),
  * `GET /reports/dashboard/now` (workspace only) and `GET /reports/performance` (range + workspace) — whichever tab
  * is open; switching the tab (`?tab=`) sends nothing. An invalid custom pair sends nothing. A failure of any
- * request shows `rd-error` (the content of the previous answer stays); a 403 on any shows `rd-forbidden` — the API is
- * the authority: a Payment-only admin lands here too and sees the API text with a shortcut to Top-ups, no redirect.
+ * request shows `rd-error` and the previous answer stays whole (the three answers are applied together or not at
+ * all; the UTM links and the account table's page reset follow the range of that kept answer, not the URL); a 403 on
+ * any shows `rd-forbidden` — the API is the authority: a Payment-only admin lands here too and sees the API text with a shortcut to Top-ups, no redirect.
  */
 import type { DashboardNowResponse, DashboardResponse, DashboardTab } from '#shared/types/report-dashboard'
 import type { PerformanceResponse } from '#shared/types/report-performance'
+import type { ReportRangeState } from '#shared/types/reports'
 
 useSeoMeta({ title: 'Dashboard' })
 
@@ -47,6 +49,8 @@ const pending = ref(true)
 const error = ref<string | null>(null)
 const forbidden = ref<string | null>(null)
 const workspaces = ref<DashboardResponse['scope']['workspaces']>([])
+/** the range / workspace the kept answer belongs to (the URL may already be on the next one after a failed load) */
+const loaded = ref<{ range: ReportRangeState, workspaceId: string, key: string } | null>(null)
 let session = 0
 
 async function load() {
@@ -77,20 +81,22 @@ async function load() {
     report.value = null
     nowState.value = null
     perf.value = null
+    loaded.value = null
     return
   }
   forbidden.value = null
-  if (main.status === 'fulfilled') {
+  // all three answers or none: a partial answer would put two ranges / workspaces on one screen
+  if (main.status === 'fulfilled' && live.status === 'fulfilled' && performance.status === 'fulfilled') {
     report.value = main.value
-    workspaces.value = main.value.scope.workspaces
-  }
-  if (live.status === 'fulfilled') nowState.value = live.value
-  if (performance.status === 'fulfilled') {
+    nowState.value = live.value
     perf.value = performance.value
-    if (main.status !== 'fulfilled') workspaces.value = performance.value.scope.workspaces
+    workspaces.value = main.value.scope.workspaces
+    loaded.value = { range: rangeState.value, workspaceId: workspaceId.value, key: scope.loadKey.value }
+    error.value = null
+    auto.markLoaded()
+    return
   }
   error.value = failures[0]?.message ?? null
-  if (failures.length === 0) auto.markLoaded()
 }
 
 const auto = useReportAutoRefresh(load)
@@ -116,8 +122,8 @@ const isEmpty = computed(() => {
   return !!f && !f.metrics.spend && !f.utm.registers && !f.utm.depositors && !f.utm.depositAmount
 })
 const isAll = computed(() => report.value?.range.key === 'all')
-const scopeIds = computed(() => workspaceId.value
-  ? [workspaceId.value]
+const scopeIds = computed(() => loaded.value?.workspaceId
+  ? [loaded.value.workspaceId]
   : (report.value?.scope.workspaces ?? []).map(ws => ws.id))
 const today = bangkokToday()
 /** advertiser id → UTM campaigns, from the performance response (the dashboard's own account rows carry none) */
@@ -300,7 +306,7 @@ const pageState = computed(() => {
                   :rows="report.byAccount"
                   :is-god="isGod"
                   :utm-campaigns="utmCampaigns"
-                  :reset-key="scope.loadKey.value"
+                  :reset-key="loaded?.key"
                 />
               </section>
             </template>
@@ -343,7 +349,7 @@ const pageState = computed(() => {
                 <h2 class="text-sm font-semibold text-highlighted">
                   แยกตาม UTM
                 </h2>
-                <ReportPerformanceUtmTable :rows="perf.byUtm" :range="rangeState" :scope-ids="scopeIds" />
+                <ReportPerformanceUtmTable :rows="perf.byUtm" :range="loaded?.range ?? rangeState" :scope-ids="scopeIds" />
                 <p class="text-xs text-muted" data-testid="rf-note-utm">
                   {{ TAB_NOTE.utm }}
                 </p>
