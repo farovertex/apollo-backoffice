@@ -13,6 +13,10 @@
  * it emits `confirm` and the caller runs the single request while `busy` keeps the button loading.
  *
  * Cancel / Esc / backdrop close it without emitting anything — "ยกเลิกแล้วไม่มี request ออกไปเลย" (AC-33).
+ *
+ * BUG-125 — `bcLabel` (multi-BC login only) adds one row **BC** (`tp-card-confirm-bc`, `data-org-id`) between the
+ * account and the card: the Business Center whose wallet receives the money. Empty = no row (single-BC, advertiser
+ * rounds, approve of an existing round) — the dialog is then exactly the old one.
  */
 import type { ModalProps } from '@nuxt/ui'
 
@@ -31,10 +35,16 @@ const props = withDefaults(defineProps<{
   busy?: boolean
   /** "ค้างไว้ให้คนอื่นอนุมัติ" is ticked: this confirm only *creates* the round, it does not pay */
   deferred?: boolean
+  /** BUG-125 — `<name> …last4` of the BC that receives the money; '' = no BC row */
+  bcLabel?: string
+  /** BUG-125 — `org_id` behind `bcLabel` (`data-org-id` / `title`) */
+  bcOrgId?: string | null
 }>(), {
   cardSummaryText: '',
   busy: false,
-  deferred: false
+  deferred: false,
+  bcLabel: '',
+  bcOrgId: null
 })
 
 const emit = defineEmits<{ confirm: [] }>()
@@ -93,6 +103,19 @@ const amountText = computed(() => {
           <dd class="min-w-0 text-right font-medium break-words text-highlighted" data-testid="tp-card-confirm-account">
             {{ accountName || '—' }}
           </dd>
+          <template v-if="bcLabel">
+            <dt class="text-muted">
+              BC
+            </dt>
+            <dd
+              class="min-w-0 text-right font-medium break-words text-highlighted"
+              data-testid="tp-card-confirm-bc"
+              :data-org-id="bcOrgId ?? ''"
+              :title="bcOrgId ?? undefined"
+            >
+              {{ bcLabel }}
+            </dd>
+          </template>
           <dt class="text-muted">
             บัตร
           </dt>

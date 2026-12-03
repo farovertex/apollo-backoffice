@@ -45,6 +45,11 @@
  * of them, a row shows the muted chip `ta-adv-row-org` (the org that listed the advertiser) whenever the
  * account has `organizationCount > 1` — `ta-adv-org` is the header's own description element since FEAT-010,
  * so the row chip had to take a different id (bo.md "Deviations").
+ *
+ * BUG-125 — an advertiser round of a **multi-BC** login tops up the wallet of the advertiser's own BC, so its pay
+ * popover gets `organizationCount` and `bcOrgId = adv.bcOrgId`: the options read is scoped to that BC and the
+ * currency shown is that BC's (not the account row's last read, which may be another BC). The `POST /topups` body is
+ * unchanged. Single-BC accounts pass no `bcOrgId` and render exactly as before.
  */
 import type { FetchError } from 'ofetch'
 import type { SlideoverProps } from '@nuxt/ui'
@@ -612,6 +617,8 @@ function onSync() {
                   :busy="busyId === adv.topup?.id"
                   :balance-currency="account.balanceCurrency"
                   :account-name="adv.name"
+                  :organization-count="account.organizationCount"
+                  :bc-org-id="isMultiBcAccount(account) ? (adv.bcOrgId || null) : undefined"
                   @created="patchTopup"
                   @open="onOpenTopup"
                   @recheck="onRecheckTopup"

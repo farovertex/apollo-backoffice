@@ -1,3 +1,5 @@
+import type { FetchError } from 'ofetch'
+import type { ApiErrorBody } from '#shared/types/auth'
 import type { TopupOptionsResponse } from '#shared/types/topups'
 
 /**
@@ -16,34 +18,47 @@ import type { TopupOptionsResponse } from '#shared/types/topups'
  *
  * FEAT-077 (api-contract §6.5) — the same answer now carries `telegram { available, chatTitle, reason }`; it is passed
  * through untouched (the pay popover shows its "ส่ง Telegram" switch only for `available === true`). No new request.
+ *
+ * BUG-125 — `load(accountId, bcOrgId)` asks for the numbers **of that BC** of a multi-BC login
+ * (`?tiktokAccountId=&bcOrgId=`); without `bcOrgId` the query is byte for byte the old one. The cache is keyed by
+ * both, so picking another BC re-fetches (and drops the previous BC's answer at once — a stale currency must never
+ * be shown next to the new BC). `error` keeps the status and the API's text of the last failure: a 404 on a scoped
+ * read means "this org is not this login's" and the multi-BC callers block on it; every other caller ignores it.
  */
 export function useTopupOptions() {
   const api = useApi()
 
   const options = ref<TopupOptionsResponse | null>(null)
   const pending = ref(false)
-  /** the account the cached answer belongs to (`''` = nothing cached) */
+  /** BUG-125 — the last failure (status + the API's text); `null` after an answer */
+  const error = ref<{ status: number | null, message: string } | null>(null)
+  /** the account (+ BC) the cached answer belongs to (`''` = nothing cached) */
   const loadedFor = ref('')
   let session = 0
 
-  async function load(tiktokAccountId: string) {
+  async function load(tiktokAccountId: string, bcOrgId?: string | null) {
     if (!tiktokAccountId) return
-    if (loadedFor.value === tiktokAccountId && (options.value || pending.value)) return
+    const key = bcOrgId ? `${tiktokAccountId}|${bcOrgId}` : tiktokAccountId
+    if (loadedFor.value === key && (options.value || pending.value)) return
     const current = ++session
-    loadedFor.value = tiktokAccountId
+    if (loadedFor.value !== key) options.value = null
+    loadedFor.value = key
     pending.value = true
+    error.value = null
     try {
       // retry: 0 — one read per open, whatever happens
       const res = await api<TopupOptionsResponse>('/topups/options', {
         retry: 0,
-        query: { tiktokAccountId }
+        query: bcOrgId ? { tiktokAccountId, bcOrgId } : { tiktokAccountId }
       })
       if (current !== session) return
       options.value = res
-    } catch {
+    } catch (e) {
       // silent fallback: the hint table in `app/utils/topup.ts` takes over (AC-22)
       if (current !== session) return
+      const err = e as FetchError<Partial<ApiErrorBody>>
       options.value = null
+      error.value = { status: err.response?.status ?? err.statusCode ?? null, message: err.data?.error ?? err.message ?? '' }
     } finally {
       if (current === session) pending.value = false
     }
@@ -53,8 +68,9 @@ export function useTopupOptions() {
     session++
     options.value = null
     pending.value = false
+    error.value = null
     loadedFor.value = ''
   }
 
-  return { options, pending, load, reset }
+  return { options, pending, error, load, reset }
 }
