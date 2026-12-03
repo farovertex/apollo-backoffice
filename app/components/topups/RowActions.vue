@@ -24,6 +24,12 @@
  * line `<prefix>-telegram` (`data-tg-status`): `Telegram · <chatTitle>` + `รอ QR แล้วจะส่งเข้ากลุ่ม` /
  * `ส่งแล้ว <HH:mm> · รอจ่ายในกลุ่ม`. A round whose send failed for good gets its normal buttons back plus a muted
  * `data-tg-status="failed"` line whose `title` is the API's `lastError`. No `telegram` block → nothing changes.
+ *
+ * BUG-125 — the pay popover learns which Business Center a round goes to: `organizationCount` (the login's live BCs,
+ * `undefined` on `/topups` where the surface does not know it) and `bcOrgId` are handed through. An account-level
+ * **retry** (`qrFailed` / `cardFailed`) is always scoped to **that round's own `bcOrgId`** (the money goes to the BC
+ * the failed round was for); a surface may scope every pay with `bcOrgId` itself (`/topups` passes the row's BC). On
+ * a single-BC login the popover sends the old body without the key; on a multi-BC login it sends that BC.
  */
 import type { TopupView } from '#shared/types/topups'
 import type { TopupViewer } from '~/utils/topup'
@@ -46,12 +52,21 @@ const props = withDefaults(defineProps<{
   balanceCurrency?: string | null
   /** FEAT-051 — advertiser / BC name for the card modal, the confirm dialog and the OTP modal */
   accountName?: string
+  /** BUG-125 — `organizationCount` of the login; `undefined` = this surface does not know it */
+  organizationCount?: number
+  /**
+   * BUG-125 — the BC the pay popover is scoped to: account level = the BC that receives the money, advertiser
+   * level = the advertiser's own BC. `undefined` = let the row decide (account-level retry → the round's BC).
+   */
+  bcOrgId?: string | null
 }>(), {
   prefix: 'ta-adv-topup',
   busy: false,
   size: 'xs',
   balanceCurrency: undefined,
-  accountName: ''
+  accountName: '',
+  organizationCount: undefined,
+  bcOrgId: undefined
 })
 
 const emit = defineEmits<{
@@ -79,6 +94,12 @@ const defaultChannel = computed(() => actions.value.retry ? topupChannel(props.t
 /** the surface's value wins; otherwise the round's own currency (the account's) */
 const currency = computed(() => props.balanceCurrency !== undefined ? props.balanceCurrency : (props.topup?.currency ?? undefined))
 const name = computed(() => props.accountName || topupTargetName(props.topup))
+/** BUG-125 — the surface's scope wins; an account-level retry targets the failed round's own BC */
+const scopeBcOrgId = computed<string | null | undefined>(() => {
+  if (props.bcOrgId !== undefined) return props.bcOrgId
+  if (props.advertiserId === null && actions.value.retry && props.topup?.level === 'account') return props.topup.bcOrgId
+  return undefined
+})
 
 const nowDate = useNow({ interval: 1000 })
 const approvalMs = computed(() => approvalRemainingMs(props.topup, nowDate.value.getTime()))
@@ -135,6 +156,8 @@ async function onCancel() {
       :default-channel="defaultChannel"
       :account-name="name"
       :prefix="prefix"
+      :organization-count="organizationCount"
+      :bc-org-id="scopeBcOrgId"
       @created="emit('created', $event)"
     />
 

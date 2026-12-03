@@ -57,6 +57,18 @@
  * FEAT-098 — each row of the chip's popover gains the icon button **ยกเลิกการเชื่อมโยง** (`ta-tt-unlink-<assetId>`),
  * only with `canUnlink` or while a job of that asset is open. It emits `tt-unlink` and closes the popover, whose
  * content would otherwise stay on top of the modal; the page owns the rest, this component only renders.
+ *
+ * BUG-125 (human decision 2026-12-03 "เติม BC ที่เช็คยอด") — on a **multi-BC** login (≥ 2 orgs without
+ * `missingSince`, the API's own rule) every org row shows **its own** balance under the name (`ta-org-balance`:
+ * amount + currency + when, or `ยังไม่มียอด`; `ta-org-balance-error` with the API's text of a failed read) and, for
+ * GOD/Payment (`canPay`), two per-BC actions on that line:
+ *   · `ta-org-balance-reload` — emits `balance`; the page posts `POST /topups/accounts/:id/balance { bcOrgId }`
+ *     and follows the job (`balanceLoading` = the org ids it follows);
+ *   · `ta-org-topup-pay` — the shared pay popover **locked to this BC** (account level, body `bcOrgId: <orgId>`),
+ *     offered only while the login is active, has a BC and no account-level round is open (one open round per
+ *     login, whatever the BC). The popover makes its own request; `topup-created` hands the round to the page.
+ * A missing org keeps its last balance (read-only, no actions). A single-BC login renders **nothing** of this — the
+ * panel is exactly the one it was.
  */
 import type {
   BcOrganization,
@@ -65,6 +77,7 @@ import type {
   OrganizationsState,
   TikTokAccount
 } from '#shared/types/tiktok-accounts'
+import type { TopupView } from '#shared/types/topups'
 
 const props = defineProps<{
   account: TikTokAccount
@@ -95,6 +108,12 @@ const props = defineProps<{
   ttAccounts?: Record<string, BcTikTokAccountsState>
   /** FEAT-098 — `<orgId>:<assetId>` of every unlink job the page is following → pending row */
   ttUnlinkPending?: readonly string[]
+  /** BUG-125 — GOD/Payment: the per-BC balance read and top-up of a multi-BC login */
+  canPay?: boolean
+  /** BUG-125 — why no balance read of this login may start (disabled account / no BC yet); `null` = it may */
+  balanceBlocked?: string | null
+  /** BUG-125 — org ids whose balance read the page is following (button spinner) */
+  balanceLoading?: readonly string[]
 }>()
 
 const emit = defineEmits<{
@@ -112,13 +131,23 @@ const emit = defineEmits<{
   'tt-accounts-retry': [org: BcOrganization]
   /** FEAT-098 — the page opens `TtUnlinkModal` for this account of this org */
   'tt-unlink': [payload: { org: BcOrganization, tt: BcTikTokAccount }]
+  /** BUG-125 — read the balance of this BC (`POST /topups/accounts/:id/balance { bcOrgId }`, owned by the page) */
+  'balance': [org: BcOrganization]
+  /** BUG-125 — the per-BC pay popover created an account-level round (the page patches the account row) */
+  'topup-created': [topup: TopupView]
 }>()
 
 /** the relative "synced" text follows the clock like the Advertisers column of the account row */
 const now = useNow({ interval: 30_000 })
 const nowMs = computed(() => now.value.getTime())
 
-const loading = computed(() => !props.state || props.state.pending)
+/**
+ * BUG-126 — the skeleton is for a panel that has nothing to show yet. A re-read (`loadOrgs(id, true)`: the end of a
+ * per-BC balance read, Refresh, a finished Sync) keeps the previous rows on screen (`data` is carried over by the page
+ * while `pending`), so the rows — and the pay popover open inside one of them — are not unmounted for the length of the
+ * request; swapping the table for the skeleton is what used to close `ta-org-topup-pay` and drop the typed amount.
+ */
+const loading = computed(() => !props.state || (props.state.pending && !props.state.data))
 const error = computed(() => props.state?.error ?? null)
 /** order as delivered by the API (root · subs · unknown parent · missing) — never re-sorted here */
 const orgs = computed<BcOrganization[]>(() => props.state?.data ?? [])
@@ -267,6 +296,18 @@ function onTtUnlink(org: BcOrganization, tt: BcTikTokAccount) {
   ttPopoverOrgId.value = null
   emit('tt-unlink', { org, tt })
 }
+
+// ── BUG-125 · balance per Business Center (multi-BC login only) ─────────────────────────────────────────────────────
+/** live BCs of this login (the API's count); `>= 2` = multi-BC → per-BC balance + actions */
+const liveCount = computed(() => bcLiveOrgs(orgs.value).length)
+const multiBc = computed(() => liveCount.value >= 2)
+
+function isBalanceLoading(org: BcOrganization): boolean {
+  return props.balanceLoading?.includes(org.orgId) ?? false
+}
+
+/** a new account-level round may start: one open round per login (any BC), an active login with a BC */
+const canOfferTopup = computed(() => !!props.canPay && props.account.isActive && !!props.account.bcOrgId && !props.account.topup?.active)
 
 /** cell chrome shared by the caption row and the data rows (one place, so the two can never drift apart) */
 const CELL = 'block sm:table-cell sm:px-3'
@@ -442,6 +483,68 @@ const CELL = 'block sm:table-cell sm:px-3'
                     >
                       หาย
                     </UBadge>
+                  </div>
+
+                  <!-- BUG-125 — this BC's own wallet (multi-BC login only): balance · when · error · read · top up -->
+                  <div
+                    v-if="multiBc"
+                    class="flex flex-wrap items-center gap-1 text-xs"
+                    data-testid="ta-org-balance"
+                    :data-org-id="org.orgId"
+                    :data-amount="org.balanceAmount ?? ''"
+                    :data-currency="bcOrgCurrency(org) ?? ''"
+                    :data-at="org.balanceAt ?? ''"
+                  >
+                    <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+                    <span
+                      class="tabular-nums whitespace-nowrap"
+                      :class="org.balanceAmount ? 'font-medium text-highlighted' : 'text-muted'"
+                    >{{ bcOrgBalanceText(org) || BC_NO_BALANCE_TEXT }}</span>
+                    <span v-if="org.balanceAt" class="whitespace-nowrap text-muted" :title="org.balanceAt">· {{ timeAgoTh(org.balanceAt, nowMs) }}</span>
+                    <UTooltip v-if="org.balanceError" :text="org.balanceError">
+                      <UBadge
+                        color="error"
+                        variant="subtle"
+                        size="sm"
+                        icon="i-lucide-triangle-alert"
+                        class="max-w-48 truncate whitespace-nowrap"
+                        :title="org.balanceError"
+                        data-testid="ta-org-balance-error"
+                        :data-org-id="org.orgId"
+                      >
+                        {{ org.balanceError }}
+                      </UBadge>
+                    </UTooltip>
+                    <template v-if="canPay && !org.missingSince">
+                      <UTooltip :text="balanceBlocked ?? 'อ่านยอดของ BC นี้'">
+                        <span class="inline-flex">
+                          <UButton
+                            icon="i-lucide-rotate-cw"
+                            color="neutral"
+                            variant="ghost"
+                            size="xs"
+                            :disabled="!!balanceBlocked || isBalanceLoading(org)"
+                            :loading="isBalanceLoading(org)"
+                            :aria-label="`อ่านยอดของ ${bcOrgLabel(org.name, org.orgId)}`"
+                            data-testid="ta-org-balance-reload"
+                            :data-org-id="org.orgId"
+                            @click="emit('balance', org)"
+                          />
+                        </span>
+                      </UTooltip>
+                      <TopupsPayPopover
+                        v-if="canOfferTopup"
+                        :tiktok-account-id="account.id"
+                        :advertiser-id="null"
+                        trigger-testid="ta-org-topup-pay"
+                        prefix="ta-topup"
+                        :organization-count="liveCount"
+                        :bc-org-id="org.orgId"
+                        :balance-currency="bcOrgCurrency(org)"
+                        :account-name="accountName"
+                        @created="emit('topup-created', $event)"
+                      />
+                    </template>
                   </div>
 
                   <!--

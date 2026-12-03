@@ -29,6 +29,11 @@
  * same thing — "จ่ายเงิน"/"ยกเลิก" + the 24 h countdown of a `pendingApproval` round and "กรอก OTP" of an
  * `awaitingOtp` one. The OTP alert sound reuses the FEAT-033 detector (`observe`, AS-9): the same one-shot,
  * coalesced play, counted separately in `data-sound-otp-events`.
+ *
+ * BUG-125 — a new round started from an **account-level** row (`ลองใหม่` / `จ่ายเงิน`) goes to **that row's BC**
+ * (`row.bcOrgId` → `TopupsRowActions` → the pay popover, locked). This page does not know how many BCs the login has,
+ * so that popover reads `GET /tiktok-accounts/:id/organizations` once per open: single-BC → the old body without
+ * `bcOrgId`; multi-BC → `bcOrgId` of the row; the list cannot be read → blocked with the API's text.
  */
 import type { FetchError } from 'ofetch'
 import type { ApiErrorBody } from '#shared/types/auth'
@@ -786,6 +791,7 @@ const rangeTo = computed(() => Math.min(historyPage.value * LIMIT, historyTotal.
                       prefix="tp-row"
                       :busy="busyId === row.id"
                       :account-name="topupTargetName(row)"
+                      :bc-org-id="row.level === 'account' ? row.bcOrgId : undefined"
                       @created="onCreated"
                       @open="onOpenTopup"
                       @recheck="onRecheck"

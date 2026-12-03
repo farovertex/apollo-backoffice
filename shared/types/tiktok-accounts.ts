@@ -326,6 +326,14 @@ export interface TikTokAccount {
   balanceError: string | null
   /** FEAT-080 — `balanceAmount` at the latest rate; `null` for THB / unknown currency / no rate (types only, not rendered yet) */
   balanceThb: ThbBlock | null
+  /**
+   * BUG-125 (key 49, right after `balanceThb`) — `org_id` of the Business Center the four `balance*` fields above
+   * belong to (the last **successful** read, of any BC of this login). Single-BC login = `bcOrgId`; `null` = not
+   * known (a row read before BUG-125). On a multi-BC login (`organizationCount >= 2`) the BO never shows the
+   * account-level number without naming this BC, and never uses it for a money decision — the per-BC balance is
+   * `BcOrganization.balance*`. Optional for an API that predates the key (missing ⇒ read like `null`).
+   */
+  balanceOrgId?: string | null
   /** the account-level top-up round of this row (active, or the latest `notFound`); null when none */
   topup: TopupView | null
   /**
@@ -454,7 +462,10 @@ export interface BcOrganization {
   /** `null` = root **or** unknown parent — read it together with `parentSource` and `isRoot` */
   parentOrgId: string | null
   parentSource: BcOrgParentSource | null
-  /** `orgId === tiktokAccounts.bcOrgId` — the org the balance and every other account-level flow uses */
+  /**
+   * `orgId === tiktokAccounts.bcOrgId` — the login's root org. BUG-125: on a multi-BC login it is **not** the BC
+   * a top-up goes to by default any more (the admin names the BC, `bcOrgId` of the request)
+   */
   isRoot: boolean
   /** raw `multi_tier_type` (1 = root of a multi-tier BC) */
   multiTierType: number | null
@@ -476,8 +487,30 @@ export interface BcOrganization {
   lastDiscoverError: DiscoverError | null
   /** ISO | null — the org was not in the last successful `organizations` response (never deleted) */
   missingSince: string | null
+  /**
+   * BUG-125 (keys 21–24, right after `missingSince`, 28 keys) — **this BC's own** balance: the last read of this
+   * org's wallet (a string as TikTok sends it). All four `null` = no read of this BC yet → the API refuses a
+   * top-up of it (`ยังไม่รู้สกุลเงินของบัญชีนี้ — กด Sync ก่อน`) and the BO blocks before the request. On a multi-BC
+   * login these are what the BO shows per BC and what decides the currency of a round of that BC. Optional for an
+   * API that predates the keys (missing ⇒ `null`).
+   */
+  balanceAmount?: string | null
+  balanceCurrency?: string | null
+  /** ISO | null */
+  balanceAt?: string | null
+  /** why the last read of this BC failed (Thai, shown as-is); null after a success */
+  balanceError?: string | null
   createdAt: string
   updatedAt: string
+}
+
+/**
+ * BUG-125 — optional body of `POST /topups/accounts/:id/balance`: read the balance of **one** BC of the login.
+ * Omitted (no body at all, byte for byte the old request) = the account's own BC (`bcOrgId`). 404 `ไม่พบ org` /
+ * 409 `reason: 'bcOrgMissing'` are shown with the API's own text.
+ */
+export interface AccountBalanceBody {
+  bcOrgId: string
 }
 
 /** FEAT-059 — `GET /tiktok-accounts/:id/organizations` 200 body (not paginated; root first, see the contract). */
