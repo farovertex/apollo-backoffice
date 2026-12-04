@@ -102,6 +102,15 @@ export function balanceOrgName(
   return orgs?.find(org => org.orgId === id)?.name ?? null
 }
 
+/**
+ * BUG-133 — `true` ⇔ the account-level number of the row (`balanceAmount` / `balanceCurrency`) is the wallet of a BC other
+ * than the one the row stands for (`bcOrgId`): e.g. a sub BC that went missing from Sync since it was last read. Such a
+ * number is never the login's own, so the surfaces that print it name the BC (`balanceOrgText`) even on a single-BC login.
+ */
+export function balanceOrgIsForeign(account: Pick<TikTokAccount, 'bcOrgId' | 'balanceOrgId'> | null | undefined): boolean {
+  return !!account?.balanceOrgId && !!account.bcOrgId && account.balanceOrgId !== account.bcOrgId
+}
+
 /** why the BO will not let a top-up of this BC leave (the API's own text), `null` = it may */
 export function bcOrgTopupBlockedReason(org: BcOrganization | null | undefined): string | null {
   if (!org) return BC_ORG_NOT_FOUND_TEXT

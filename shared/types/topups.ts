@@ -177,6 +177,11 @@ export interface TopupView {
   account: { id: string, label: string | null, loginEmail: string | null, bcOrgName: string | null }
   /** BC `org_id` of an account-level round */
   bcOrgId: string | null
+  /**
+   * BUG-132 — the name of the BC the round pays for (`bcOrgId`); `null` = unknown. Optional here so the BO also reads an
+   * API that predates the field (`undefined`): `account.bcOrgName` is the login's ROOT BC name, **not** this one.
+   */
+  bcOrgName?: string | null
   amount: number
   currency: string
   status: TopupStatus

@@ -85,6 +85,8 @@ const actions = computed(() => topupRowActions(props.topup, props.viewer))
 const telegramLine = computed(() => topupTelegramLine(props.topup))
 const payTestid = computed(() => props.prefix === 'tp-row' ? 'tp-row-retry' : `${props.prefix}-pay`)
 const defaultAmount = computed(() => actions.value.retry ? retryAmount(props.topup) : undefined)
+/** BUG-133 — the retry prefill is the failed round's amount, in that round's own currency (the popover clears it if the BC's currency differs) */
+const defaultAmountCurrency = computed(() => actions.value.retry ? (props.topup?.currency ?? null) : null)
 /** a recheck job is already running for this round (409 "กำลังตรวจอยู่" is pending) */
 const recheckDisabled = computed(() => props.busy)
 
@@ -94,6 +96,15 @@ const defaultChannel = computed(() => actions.value.retry ? topupChannel(props.t
 /** the surface's value wins; otherwise the round's own currency (the account's) */
 const currency = computed(() => props.balanceCurrency !== undefined ? props.balanceCurrency : (props.topup?.currency ?? undefined))
 const name = computed(() => props.accountName || topupTargetName(props.topup))
+/**
+ * BUG-132 — the approve dialog is where the money is authorised: an account-level round names the BC **the round pays
+ * for** (`bc-label`, its own `bcOrgName` / `BC …last4` — never the login's root name) in its own row, and "บัญชี" stays
+ * the login. Advertiser-level rounds (and a legacy round without `bcOrgId`) keep the old dialog with no BC row.
+ */
+const approveBcLabel = computed(() => topupBcLabel(props.topup))
+const approveAccountName = computed(() => approveBcLabel.value
+  ? (props.topup?.account?.label || props.topup?.account?.loginEmail || name.value)
+  : name.value)
 /** BUG-125 — the surface's scope wins; an account-level retry targets the failed round's own BC */
 const scopeBcOrgId = computed<string | null | undefined>(() => {
   if (props.bcOrgId !== undefined) return props.bcOrgId
@@ -148,6 +159,7 @@ async function onCancel() {
       :tiktok-account-id="tiktokAccountId"
       :advertiser-id="advertiserId"
       :default-amount="defaultAmount"
+      :default-amount-currency="defaultAmountCurrency"
       :retry="actions.retry"
       :trigger-testid="payTestid"
       :size="size"
@@ -243,7 +255,9 @@ async function onCancel() {
       v-model:open="approveOpen"
       :amount="topup.amount"
       :currency="topup.currency"
-      :account-name="name"
+      :account-name="approveAccountName"
+      :bc-label="approveBcLabel"
+      :bc-org-id="approveBcLabel ? topup.bcOrgId : null"
       :last4="topup.card?.last4 ?? ''"
       :card-summary-text="cardSummary(topupCard(topup))"
       :busy="cardBusy"
