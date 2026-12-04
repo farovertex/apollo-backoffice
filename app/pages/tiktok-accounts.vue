@@ -3126,7 +3126,8 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
       const children = [amountLine]
       // BUG-125 — a multi-BC login's account-level number always names its BC (`balanceOrgId`); no such line on a
       // single-BC row (its cell stays exactly as before)
-      if (isMultiBcAccount(a) && (a.balanceAmount || a.balanceError)) {
+      // BUG-133 — … unless that number is another BC's wallet (e.g. a sub BC that went missing since): then say whose
+      if ((isMultiBcAccount(a) || balanceOrgIsForeign(a)) && (a.balanceAmount || a.balanceError)) {
         children.push(h('span', {
           'class': ['max-w-48 truncate whitespace-nowrap text-xs', a.balanceOrgId ? 'text-muted' : 'text-warning'],
           'title': a.balanceOrgId ?? BALANCE_ORG_UNKNOWN_TEXT,

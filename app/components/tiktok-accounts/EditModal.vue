@@ -115,6 +115,17 @@ const { pending: prefixesPending, error: prefixesError } = prefixOptions
 // ── the account's own numbers ────────────────────────────────────────────────────────────────────────────────────────
 /** `null` = the account's currency is not known yet (no Sync / no balance read) — every money rule is off then */
 const currency = computed(() => props.account?.balanceCurrency || null)
+/**
+ * BUG-133 — the account row's currency is the last balance read of **one** BC (`balanceOrgId`), not of the login: on a
+ * multi-BC login, or when that BC is not the one the row stands for (a sub BC that went missing from Sync since), the
+ * suffix next to the numbers below is only that BC's currency — say whose. `''` = the number is the account's own.
+ */
+const currencyOwnerText = computed(() => {
+  const account = props.account
+  if (!account?.balanceOrgId || !currency.value) return ''
+  if (!isMultiBcAccount(account) && !balanceOrgIsForeign(account)) return ''
+  return `สกุล ${currency.value} นี้มาจาก${balanceOrgText(account)} เท่านั้น — BC อื่นอาจใช้สกุลอื่น ตรวจก่อนตั้งค่า`
+})
 
 /** FEAT-053/FEAT-075 — one `GET /topups/options` per open; a failure is silent and the local table takes over */
 const { options: topupOptions, load: loadOptions, reset: resetOptions } = useTopupOptions()
@@ -818,6 +829,16 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
               </UInput>
             </UFormField>
           </div>
+
+          <!-- BUG-133 — the number / currency above is another BC's wallet (e.g. a sub BC gone from Sync): say whose -->
+          <p
+            v-if="currency && currencyOwnerText"
+            class="text-xs break-words text-warning"
+            data-testid="ta-edit-auto-currency-owner"
+            :data-org-id="account?.balanceOrgId ?? ''"
+          >
+            {{ currencyOwnerText }}
+          </p>
 
           <div v-if="!currency" class="flex flex-wrap items-center gap-2">
             <span class="text-xs text-warning" data-testid="ta-edit-auto-currency-unknown">{{ AUTO_CURRENCY_UNKNOWN }}</span>

@@ -14,7 +14,9 @@ import type { TopupOptionsResponse } from '#shared/types/topups'
  *   - `reset()` on close drops the cache, so the next open reads fresh numbers.
  *   - **a failure is not an error state**: `options` stays `null`, nothing is shown to the admin, and every
  *     caller falls back to `TOPUP_CARD_LIMITS` / `TOPUP_MIN_AMOUNT` (spec assumption 9 — the new endpoint must
- *     never block a payment or invent a number).
+ *     never block a payment or invent a number). BUG-133 (human decision 2026-12-04): the **pay popover** no longer
+ *     uses that fallback to enable a payment — when its read fails it blocks with `ta-adv-topup-bc-reason` and offers
+ *     `ta-adv-topup-options-retry`; the composable itself is unchanged (`error` keeps status + text for that).
  *
  * FEAT-077 (api-contract §6.5) — the same answer now carries `telegram { available, chatTitle, reason }`; it is passed
  * through untouched (the pay popover shows its "ส่ง Telegram" switch only for `available === true`). No new request.

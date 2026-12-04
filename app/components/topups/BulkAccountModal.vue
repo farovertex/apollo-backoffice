@@ -61,7 +61,8 @@ function blockedReason(a: TikTokAccount): string | null {
   if (isMultiBcAccount(a)) return MULTI_BC_REASON
   if (a.topup?.active) return 'มีรอบฝากที่ยังไม่จบ'
   // TASK-topup-qr-usd (2026-10-26) — this modal is QR only; a USD account tops up by card from its own row
-  return qrChannelBlockedReason(a.balanceCurrency)
+  // BUG-133 — a number that is another BC's wallet says nothing about the currency this batch would charge: the API decides
+  return qrChannelBlockedReason(balanceOrgIsForeign(a) ? undefined : a.balanceCurrency)
 }
 
 const visible = computed(() => {
@@ -274,11 +275,11 @@ const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAcco
                   :data-orgs="a.organizationCount"
                 >{{ MULTI_BC_REASON }}</span>
               </span>
-              <span v-if="isMultiBcAccount(a)" class="flex flex-col items-end">
+              <span v-if="isMultiBcAccount(a) || balanceOrgIsForeign(a)" class="flex flex-col items-end">
                 <span class="text-right text-xs whitespace-nowrap tabular-nums text-muted" data-testid="tp-bulk-balance">
                   {{ balanceText(a.balanceAmount, a.balanceCurrency) || '—' }}
                 </span>
-                <!-- BUG-125 — a multi-BC login's account-level number always says whose BC it is -->
+                <!-- BUG-125 — a multi-BC login's account-level number always says whose BC it is (BUG-133: and so does a single-BC login's, when it is another BC's) -->
                 <span
                   v-if="a.balanceAmount"
                   class="text-right text-xs whitespace-nowrap"

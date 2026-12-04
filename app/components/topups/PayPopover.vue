@@ -55,6 +55,17 @@
  *     (`BC_ORG_NOT_FOUND_TEXT`) before anything is sent; the API's own answer is shown whatever it is.
  *   - **single-BC, not scoped** (`organizationCount <= 1`): no new request, no new element, the body byte for byte as
  *     before.
+ *
+ * BUG-133 — the currency, the limits and the channel availability shown and validated here are the ones the API will
+ * charge: the options answer of the target (scoped to the BC whenever the popover names one, the unscoped answer for a
+ * single-BC login), never the account row's `balanceCurrency` — that row may be the last read of a BC that is gone.
+ * `balanceCurrency` is only a **placeholder label** while the answer is loading or when the read failed; submit stays
+ * blocked until the answer is in (`bcReady`), and an amount typed (or prefilled) in another currency than the settled
+ * one is cleared. **A failed options read blocks** (human decision 2026-12-04, "ปิดปุ่มไปเลย"): the FEAT-053 silent
+ * fallback to the hint table no longer enables a payment of an account-level / BC-known popover — `ta-adv-topup-bc-reason`
+ * says the read failed and `ta-adv-topup-options-retry` reads it again (a 404 = "not this login's BC" has no retry).
+ * Only an advertiser-level popover on a surface that does not know the BC count (`/topups`) is not options-driven and
+ * keeps the round's own currency, as before.
  */
 import type { FetchError } from 'ofetch'
 import type { PopoverProps } from '@nuxt/ui'
@@ -67,6 +78,8 @@ const props = withDefaults(defineProps<{
   advertiserId: string | null
   /** the amount of the failed round, prefilled on a retry (L-2) */
   defaultAmount?: number
+  /** BUG-133 — the currency `defaultAmount` is in (the failed round's own); unknown = the prefill is cleared, never guessed */
+  defaultAmountCurrency?: string | null
   /** `qrFailed` → the button reads "ลองใหม่" and carries `data-retry="true"` */
   retry?: boolean
   /** `ta-adv-topup-pay` in the slide-over, `tp-row-retry` in the `/topups` table */
@@ -102,6 +115,7 @@ const props = withDefaults(defineProps<{
   bcOrgId?: string | null
 }>(), {
   defaultAmount: undefined,
+  defaultAmountCurrency: null,
   retry: false,
   triggerTestid: 'ta-adv-topup-pay',
   size: 'xs',
@@ -199,11 +213,43 @@ const selectedOrgLabel = computed(() => selectedOrgId.value ? bcOrgLabel(selecte
 /** `false` = not ready to ask yet · `null` = the old unscoped read · a string = the numbers of that BC */
 const optionsScope = computed<string | null | false>(() => {
   if (advMultiBc.value) return scopeOrgId.value ?? false
-  if (!needsOrgs.value || advisoryOrgs.value) return null
+  if (!needsOrgs.value) return null
+  // BUG-133 — a popover scoped to a BC asks for THAT BC's numbers (the body names it), single-BC login or not
+  if (advisoryOrgs.value) return scopeOrgId.value
   if (orgs.value === null) return false
-  if (!accountMultiBc.value) return null
+  if (!accountMultiBc.value) {
+    if (!scopedAccount.value) return null
+    // the named BC is not a row of this login: nothing to ask (`bcBlocked` says so with the API's text)
+    return orgs.value.length > 0 && !selectedOrg.value ? false : scopeOrgId.value
+  }
   return selectedOrg.value && !bcOrgTopupBlockedReason(selectedOrg.value) ? selectedOrg.value.orgId : false
 })
+/**
+ * BUG-133 — the numbers come from the options answer: every account-level popover, and an advertiser-level one on a login
+ * the surface knows to be single-BC. An advertiser-level popover that does not know the BC count (`/topups`) keeps the
+ * round's own currency — an unscoped answer would be the wrong BC's there.
+ */
+const optionsDriven = computed(() => !multiBc.value && (isAccountLevel.value || props.organizationCount !== undefined))
+/** the options read has an outcome (an answer, or the silent failure) — the placeholder currency is no longer the only one */
+const optionsSettled = computed(() => !optionsPending.value && (topupOptions.value !== null || optionsError.value !== null))
+
+/** BUG-133 — the options read this popover depends on is settled and FAILED (it never silently enables a payment) */
+const optionsFailed = computed(() => (multiBc.value || optionsDriven.value) && !optionsPending.value
+  && topupOptions.value === null && optionsError.value !== null)
+/** a failed read may be retried, except a 404 (that BC is not this login's: asking again changes nothing) */
+const optionsRetryable = computed(() => optionsFailed.value && optionsError.value?.status !== 404 && optionsScope.value !== false)
+const OPTIONS_FAILED_TEXT = 'อ่านสกุลเงินและวงเงินของบัญชีที่จะตัดเงินไม่สำเร็จ — ยังไม่รู้ว่าจะตัดเป็นสกุลไหน จึงยังจ่ายไม่ได้'
+/** "กดอ่านใหม่" only when the retry button is offered (a 404 has none) */
+function optionsFailedText(): string {
+  const base = optionsRetryable.value ? `${OPTIONS_FAILED_TEXT} กดอ่านใหม่` : OPTIONS_FAILED_TEXT
+  const detail = optionsError.value?.message
+  return detail ? `${base} (${detail})` : base
+}
+function retryOptions() {
+  const scope = optionsScope.value
+  if (scope === false) return
+  void loadOptions(props.tiktokAccountId, scope)
+}
 
 /** a scoped options read answered 404: the org is not this login's (the API's text) */
 const optionsNotFound = computed(() => multiBc.value && optionsError.value?.status === 404
@@ -215,20 +261,22 @@ const bcBlocked = computed<string | null>(() => {
   if (advMultiBc.value) {
     // the advertiser's BC decides the currency of the round: no BC / no answer / no currency of that BC → the API's text
     if (!scopeOrgId.value) return BC_ORG_UNKNOWN_TEXT
-    if (optionsError.value) return optionsError.value.message || BC_ORG_UNKNOWN_TEXT
+    if (optionsError.value) return optionsError.value.status === 404 ? (optionsError.value.message || BC_ORG_UNKNOWN_TEXT) : optionsFailedText()
     if (topupOptions.value?.card?.account && !topupOptions.value.card.account.currency) return BC_CURRENCY_UNKNOWN_TEXT
     return null
   }
+  // BUG-133 — the unit of the money comes from the options answer: no answer (failed read) = nothing may be sent
+  if (optionsDriven.value && optionsFailed.value) return optionsFailedText()
   if (!needsOrgs.value) return null
   if (orgsError.value) return advisoryOrgs.value ? null : orgsError.value
   if (orgs.value === null) return null
   if (!accountMultiBc.value) return scopedSingleBlockedReason()
   if (!selectedOrgId.value) return BC_ORG_REQUIRED_TEXT
-  return bcOrgTopupBlockedReason(selectedOrg.value) ?? optionsNotFound.value
+  return bcOrgTopupBlockedReason(selectedOrg.value) ?? optionsNotFound.value ?? (optionsFailed.value ? optionsFailedText() : null)
 })
 /** the BC list (when needed) and that BC's numbers have answered */
 const bcReady = computed(() => (!needsOrgs.value || orgs.value !== null || (advisoryOrgs.value && orgsError.value !== null))
-  && (!multiBc.value || !optionsPending.value))
+  && (multiBc.value ? !optionsPending.value : (!optionsDriven.value || optionsSettled.value)))
 /** BUG-128 — the BC list / that BC's numbers are still being read: the buttons wait (loading), they are not silently dead */
 const bcPending = computed(() => !bcReady.value && (orgsPending.value || optionsPending.value))
 
@@ -241,12 +289,19 @@ function scopedSingleBlockedReason(): string | null {
 }
 
 /**
- * The currency of the wallet that receives the money. Single-BC: the surface's value, exactly as before. Multi-BC:
- * the API's answer for that BC (`card.account.currency`), else that BC's own `balanceCurrency`; `undefined` while
- * no usable BC is chosen, so no channel reason / unit is printed for a BC nobody picked.
+ * The currency of the wallet that receives the money. Single-BC (BUG-133): the options answer of the target (`null` = the
+ * API does not know it); while it is loading — and when that read failed — the scoped BC's own row, else the surface's
+ * `balanceCurrency`, as a placeholder label only (`bcReady` / `bcBlocked` keep submit off until the answer is in). Multi-BC: the API's answer for
+ * that BC (`card.account.currency`), else that BC's own `balanceCurrency`; `undefined` while no usable BC is chosen, so
+ * no channel reason / unit is printed for a BC nobody picked.
  */
 const currency = computed<string | null | undefined>(() => {
-  if (!multiBc.value) return props.balanceCurrency
+  if (!multiBc.value) {
+    if (!optionsDriven.value) return props.balanceCurrency
+    const answered = topupOptions.value?.card?.account
+    if (answered) return answered.currency
+    return (selectedOrg.value ? bcOrgCurrency(selectedOrg.value) : null) ?? props.balanceCurrency
+  }
   if (bcBlocked.value) return undefined
   if (advMultiBc.value) return topupOptions.value?.card?.account ? topupOptions.value.card.account.currency : undefined
   if (!selectedOrg.value) return undefined
@@ -266,7 +321,71 @@ function pickOrg(orgId: string) {
   if (scopeOrgId.value) return
   pickedOrgId.value = orgId
   serverError.value = null
+  // BUG-133 — another BC may be another currency: `watch(currency)` below clears a typed amount then, keeps it when the same
 }
+
+/**
+ * BUG-133 — the currency the amount in the field is written in: the one displayed when it was typed, or, for a retry
+ * prefill, the failed round's own currency (`null` = typed while no unit was shown — it adopts the next one; or a prefill
+ * whose currency is unknown, which is never kept). The figure stays only while that currency equals the one displayed AND,
+ * once the options answered, the one the answer says will be charged — otherwise it is cleared instead of being shown or
+ * sent in the wrong unit (round 2: also when the row's placeholder already equalled the answer, so `currency` never changed).
+ */
+const amountCurrency = ref<string | null>(null)
+/** the figure in the field is still the untouched retry prefill */
+const amountFromPrefill = ref(false)
+
+/** the unit the amount label prints right now (`null` = none: multi-BC before a BC is chosen) */
+const displayedCurrency = computed(() => {
+  const cur = normCurrency(currency.value)
+  if (multiBc.value && !cur) return null
+  return cur ?? 'THB'
+})
+/**
+ * the currency the options answer says will be charged: `undefined` = no answer yet (pending / failed / not asked) or this
+ * popover is not options-driven (then the displayed one is all there is), `null` = answered but the API does not know it
+ */
+const settledCurrency = computed<string | null | undefined>(() => {
+  if (!multiBc.value && !optionsDriven.value) return undefined
+  if (optionsPending.value) return undefined
+  const answered = topupOptions.value?.card?.account
+  return answered ? normCurrency(answered.currency) : undefined
+})
+
+function reconcileAmount() {
+  if (!open.value || typeof amount.value !== 'number') return
+  if (shouldClearAmount({
+    amountCurrency: amountCurrency.value,
+    fromPrefill: amountFromPrefill.value,
+    shown: displayedCurrency.value,
+    settled: settledCurrency.value
+  })) {
+    amount.value = undefined
+    amountCurrency.value = null
+    amountFromPrefill.value = false
+    edited.value = false
+    touched.value = false
+    serverError.value = null
+    return
+  }
+  // typed while no unit was shown: it adopts the unit that is now known
+  if (!amountCurrency.value) amountCurrency.value = settledCurrency.value ?? displayedCurrency.value
+}
+
+function onAmountInput() {
+  edited.value = true
+  amountFromPrefill.value = false
+  amountCurrency.value = normCurrency(currency.value)
+}
+
+watch(currency, (next) => {
+  if (!open.value || !normCurrency(next)) return
+  reconcileAmount()
+  // the channel the popover started on was chosen from the placeholder currency — redo it unless the admin picked one
+  if (optionsDriven.value && !channelPicked.value) channel.value = startChannel()
+})
+// the options answered (or another BC's answer is in): the settled currency may differ from the placeholder that stayed on screen
+watch([displayedCurrency, settledCurrency], reconcileAmount)
 
 /** `min`/`maxPerRound` of this account's currency — the server's row when it answered, else the hint table */
 const cardLimit = computed(() => topupCardLimit(currency.value, topupOptions.value))
@@ -275,6 +394,8 @@ const remainingToday = computed(() => topupRemainingToday(topupOptions.value))
 
 // ── FEAT-051 · channel ───────────────────────────────────────────────────────────────────────────────────────────────
 const channel = ref<TopupChannel>(props.defaultChannel)
+/** the admin pressed a channel in this open (BUG-133: the settled currency never overrides that) */
+const channelPicked = ref(false)
 const cardOpen = ref(false)
 
 /** why the card option cannot be used (unknown currency / a currency without card limits), null = it can */
@@ -298,6 +419,7 @@ function selectChannel(next: TopupChannel) {
   if (next === 'card' && cardBlocked.value) return
   if (next === 'qr' && qrBlocked.value) return
   channel.value = next
+  channelPicked.value = true
   serverError.value = null
 }
 
@@ -353,12 +475,18 @@ watch(open, (isOpen) => {
     return
   }
   amount.value = props.defaultAmount
+  // BUG-133 — a prefill is in the failed round's own currency; unknown = cleared by `reconcileAmount` (never guessed as the displayed one)
+  amountCurrency.value = props.defaultAmount === undefined ? null : normCurrency(props.defaultAmountCurrency)
+  amountFromPrefill.value = props.defaultAmount !== undefined
   serverError.value = null
   touched.value = false
   edited.value = false
   sendTelegram.value = true
   pickedOrgId.value = null
+  channelPicked.value = false
   channel.value = startChannel()
+  // BUG-133 — compare the prefill's currency with the displayed one right away (the placeholder may already differ from it)
+  reconcileAmount()
   // BUG-125 — a multi-BC (or not-yet-known) login reads its BCs first; the options read follows the chosen BC
   if (needsOrgs.value) {
     void loadOrgs(props.tiktokAccountId)
@@ -379,7 +507,9 @@ watch(optionsScope, (scope) => {
 /**
  * BUG-125 — what the card modal needs of the BC decision, frozen when "ถัดไป" is pressed: closing the popover drops
  * the BC list and the options answer (next open reads them fresh), but the modal must keep paying **that** BC in
- * **that** currency. `null` on a single-BC login (the modal then reads the props exactly as before).
+ * **that** currency. BUG-133: a single-BC login freezes the settled currency as well (`orgId` null, `label` '' — the modal
+ * then shows no BC row and sends no `bcOrgId`, exactly as before), so closing the popover can never swap it back to the
+ * account row's placeholder.
  */
 const cardBc = ref<{ orgId: string | null, label: string, currency: string | null } | null>(null)
 
@@ -387,10 +517,11 @@ function next() {
   touched.value = true
   serverError.value = null
   if (!canSubmit.value) return
+  // account level: the BC that receives the money · advertiser level: the advertiser's BC (scopes the options read only);
+  // BUG-133 — an unscoped single-BC login freezes the settled currency too (no BC row: `orgId` null, `label` '')
   cardBc.value = multiBc.value || scopedAccount.value
-    // account level: the BC that receives the money · advertiser level: the advertiser's BC (scopes the options read only)
     ? { orgId: (isAccountLevel.value ? bcBody.value.bcOrgId : scopeOrgId.value) ?? null, label: selectedOrgLabel.value, currency: currency.value ?? null }
-    : null
+    : { orgId: null, label: '', currency: currency.value ?? null }
   open.value = false
   cardOpen.value = true
 }
@@ -535,9 +666,26 @@ function failToast(message: string, status: number | undefined) {
             {{ selectedOrg || accountMultiBc ? `เติมเข้า ${selectedOrgLabel} · ยอด ${bcOrgBalanceText(selectedOrg) || BC_NO_BALANCE_TEXT}` : `เติมเข้า ${selectedOrgLabel}` }}
           </p>
         </div>
-        <p v-if="bcBlocked" class="text-xs text-warning" data-testid="ta-adv-topup-bc-reason">
+        <p
+          v-if="bcBlocked"
+          class="text-xs text-warning"
+          data-testid="ta-adv-topup-bc-reason"
+          :data-options-failed="optionsFailed ? 'true' : 'false'"
+        >
           {{ bcBlocked }}
         </p>
+        <!-- BUG-133 — the options read failed: nothing can be sent until it is read again -->
+        <UButton
+          v-if="optionsRetryable"
+          label="อ่านใหม่"
+          icon="i-lucide-rotate-cw"
+          color="neutral"
+          variant="subtle"
+          size="xs"
+          block
+          data-testid="ta-adv-topup-options-retry"
+          @click="retryOptions"
+        />
 
         <label class="text-xs text-muted" for="ta-adv-topup-amount-input">{{ amountLabel }}</label>
         <UInput
@@ -550,7 +698,7 @@ function failToast(message: string, status: number | undefined) {
           :placeholder="String(amountMin)"
           autofocus
           data-testid="ta-adv-topup-amount"
-          @update:model-value="edited = true"
+          @update:model-value="onAmountInput"
           @blur="touched = touched || edited"
         />
         <p v-if="errorText" class="text-xs text-error" data-testid="ta-adv-topup-amount-error">

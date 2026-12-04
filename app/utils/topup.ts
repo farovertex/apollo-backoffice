@@ -36,6 +36,8 @@
 // `formatInt` is auto-imported inside the Nuxt app; the explicit import is what makes `tests/unit/*.test.ts`
 // (plain vitest, no Nuxt runtime) able to import this module by relative path.
 import { REPORT_DASH, formatClock, formatInt } from './reports'
+// BUG-132 — `bc-balance.ts` imports this file back for `balanceAmountText`; both only call each other at run time
+import { bcOrgLabel } from './bc-balance'
 import type { AdminRole } from '#shared/types/auth'
 import type { PaymentCardView } from '#shared/types/payment-cards'
 import type { AccountAutoTopupCard, TikTokAccount } from '#shared/types/tiktok-accounts'
@@ -400,6 +402,39 @@ export function retryAmount(topup: TopupView | null | undefined): number | undef
   return topup && Number.isInteger(topup.amount) ? topup.amount : undefined
 }
 
+/** upper-case currency code; `null` for empty / missing (= unknown) */
+export function normCurrency(c: string | null | undefined): string | null {
+  return (c ?? '').trim().toUpperCase() || null
+}
+
+/**
+ * BUG-133 (round 2) — must the amount in the pay popover's field be cleared? A figure is never shown or sent under another
+ * currency than the one it was written in. Pure so the rule is unit-tested.
+ *  - `amountCurrency`: the currency the figure was written in — the typed amount: the unit shown when it was typed (`null` =
+ *    no unit was shown, it adopts the next one); a retry prefill: the failed round's own currency (`null` = unknown).
+ *  - `fromPrefill`: the figure is still the untouched retry prefill (the admin has not typed since).
+ *  - `shown`: the unit the label prints now (`null` = none printed — multi-BC before a BC is chosen).
+ *  - `settled`: the currency the options answer says will be charged; `undefined` = not answered yet, `null` = answered
+ *    "unknown".
+ * Kept only when the two currencies are known and equal. A prefill whose currency is unknown is cleared; so is a prefill when
+ * the answer cannot name the currency (a typed amount is left alone then, as before — submit stays blocked on that anyway).
+ */
+export function shouldClearAmount(input: {
+  amountCurrency: string | null | undefined
+  fromPrefill: boolean
+  shown: string | null | undefined
+  settled: string | null | undefined
+}): boolean {
+  const own = normCurrency(input.amountCurrency)
+  if (!own) return input.fromPrefill
+  const shown = normCurrency(input.shown)
+  if (shown && shown !== own) return true
+  if (input.settled === undefined) return false
+  const settled = normCurrency(input.settled)
+  if (!settled) return input.fromPrefill
+  return settled !== own
+}
+
 /** "ตรวจแล้ว 3 ครั้ง · ล่าสุด 12:35" (+ the error of the last check) — `ta-adv-topup-check-info` */
 export function topupCheckInfo(topup: TopupView | null | undefined): string {
   if (!topup) return ''
@@ -473,10 +508,25 @@ export function topupTelegramLine(topup: TopupView | null | undefined): TopupTel
   }
 }
 
-/** what the round tops up: the advertiser's name, or for an account-level round the BC name / account label */
+/**
+ * BUG-132 — the Business Center an account-level round pays for, as `<name> …last4`: the round's own `bcOrgName`; when
+ * the view does not carry it (`null` / an API that predates the field) and the round names a BC (`bcOrgId`) the view
+ * cannot prove that BC is the login's root, so it prints `BC …last4` rather than the root's name (`account.bcOrgName`).
+ * `''` for an advertiser-level round, and for a legacy account-level round without any `bcOrgId` (the caller then falls
+ * back to the login's own name).
+ */
+export function topupBcLabel(topup: TopupView | null | undefined): string {
+  if (!topup || topup.level !== 'account' || !topup.bcOrgId) return ''
+  return bcOrgLabel(topup.bcOrgName, topup.bcOrgId)
+}
+
+/** what the round tops up: the advertiser's name, or for an account-level round the BC it pays for / the account label */
 export function topupTargetName(topup: TopupView | null | undefined): string {
   if (!topup) return ''
-  if (topup.level === 'account') return topup.account?.bcOrgName || topup.account?.label || 'BC'
+  if (topup.level === 'account') {
+    // BUG-132 — the ROUND's BC, never the login's root name; only a legacy round with no `bcOrgId` reads the root name
+    return topupBcLabel(topup) || topup.account?.bcOrgName || topup.account?.label || 'BC'
+  }
   return topup.advertiser?.name ?? ''
 }
 
