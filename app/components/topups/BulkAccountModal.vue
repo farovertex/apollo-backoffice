@@ -162,6 +162,12 @@ async function submit() {
   }
 }
 
+/**
+ * BUG-140 (N-10) — a picked account whose last round stopped **after** ยืนยัน was pressed (a bill may exist on TikTok): this batch
+ * would press ยืนยัน again for it. Never blocks — the submit button stays; the admin sees the warning and the names first.
+ */
+const confirmClickedPicked = computed(() => accounts.value.filter(a => selected.value.has(a.id) && topupSaysConfirmClicked(a.topup)))
+
 const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAccountId, f.error])))
 </script>
 
@@ -274,6 +280,12 @@ const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAcco
                   data-testid="tp-bulk-row-multi-bc"
                   :data-orgs="a.organizationCount"
                 >{{ MULTI_BC_REASON }}</span>
+                <!-- BUG-140 (N-10) — the last round of this account already pressed ยืนยัน -->
+                <span
+                  v-if="topupSaysConfirmClicked(a.topup)"
+                  class="text-xs break-words text-warning"
+                  data-testid="tp-bulk-row-confirm-warning"
+                >{{ TOPUP_CONFIRM_CLICKED_WARNING_TITLE }} — ตรวจที่หน้า TikTok ก่อน</span>
               </span>
               <span v-if="isMultiBcAccount(a) || balanceOrgIsForeign(a)" class="flex flex-col items-end">
                 <span class="text-right text-xs whitespace-nowrap tabular-nums text-muted" data-testid="tp-bulk-balance">
@@ -300,6 +312,14 @@ const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAcco
               </span>
             </label>
           </div>
+        </div>
+
+        <!-- BUG-140 (N-10) — a picked account's last round already pressed ยืนยัน: repeat the warning before the batch is sent -->
+        <div v-if="confirmClickedPicked.length" class="flex flex-col gap-1">
+          <TopupsConfirmClickedWarning testid="tp-bulk-confirm-warning" />
+          <p class="text-xs break-words text-warning" data-testid="tp-bulk-confirm-warning-accounts">
+            บัญชีที่เกี่ยวข้อง ({{ confirmClickedPicked.length }}): {{ confirmClickedPicked.map(accountName).join(', ') }}
+          </p>
         </div>
 
         <div class="flex flex-wrap justify-end gap-2">

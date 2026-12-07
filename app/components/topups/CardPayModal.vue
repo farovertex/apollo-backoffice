@@ -54,11 +54,14 @@ const props = withDefaults(defineProps<{
   bcOrgId?: string | null
   /** BUG-125 — `<name> …last4` of `bcOrgId`, printed in the header and the confirm dialog */
   bcLabel?: string
+  /** BUG-140 (N-10) — this is the retry of a round that already pressed ยืนยัน: the confirm dialog repeats the warning */
+  confirmClicked?: boolean
 }>(), {
   currency: null,
   accountName: '',
   bcOrgId: null,
-  bcLabel: ''
+  bcLabel: '',
+  confirmClicked: false
 })
 
 const emit = defineEmits<{
@@ -455,6 +458,7 @@ function succeed(topup: TopupView) {
     :card-summary-text="confirmCardText"
     :busy="submitting"
     :deferred="later"
+    :confirm-clicked="confirmClicked"
     @confirm="submit"
   />
 </template>

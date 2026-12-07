@@ -191,7 +191,7 @@ onUnmounted(() => {
           <UBadge color="neutral" variant="subtle" data-testid="ta-fail-shot-type">
             {{ FAILURE_SCREENSHOT_TYPE_LABEL[selected.jobType] ?? selected.jobType }}
           </UBadge>
-          <span class="break-all font-medium text-highlighted" data-testid="ta-fail-shot-error">{{ selected.error }}</span>
+          <span class="break-all font-medium text-highlighted" data-testid="ta-fail-shot-error" :data-code="selected.error">{{ failureShotErrorText(selected.jobType, selected.error) }}</span>
           <span v-if="selected.stage" class="text-xs text-muted" data-testid="ta-fail-shot-stage">{{ selected.stage }}</span>
           <span class="text-xs text-muted" data-testid="ta-fail-shot-at">{{ formatDateTime(selected.at) }}</span>
         </div>
@@ -248,7 +248,7 @@ onUnmounted(() => {
               @click="select(e.jobId)"
             >
               <span class="font-medium text-highlighted">{{ FAILURE_SCREENSHOT_TYPE_LABEL[e.jobType] ?? e.jobType }}</span>
-              <span class="min-w-0 break-all text-default">{{ e.error }}</span>
+              <span class="min-w-0 break-all text-default" :data-code="e.error">{{ failureShotErrorText(e.jobType, e.error) }}</span>
               <span v-if="e.stage" class="text-muted">{{ e.stage }}</span>
               <span class="text-muted sm:ml-auto">{{ formatDateTime(e.at) }}</span>
             </button>

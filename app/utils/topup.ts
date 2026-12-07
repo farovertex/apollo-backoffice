@@ -839,3 +839,73 @@ export const TOPUP_ADVERTISER_SUSPENDED = 'บัญชีโฆษณาถู�
 export function topupSaysSuspended(topup: Pick<TopupView, 'status' | 'error'>): boolean {
   return (topup.status === 'qrFailed' || topup.status === 'cardFailed') && (topup.error ?? '').startsWith(TOPUP_ADVERTISER_SUSPENDED)
 }
+
+/**
+ * BUG-140 (N-7) — Thai text of every `CardFailReason` of the API (`CARD_FAIL_TEXT` in apollo-api `src/topup/card-rules.ts`,
+ * copied byte for byte). The API keeps the **code** in `topups.error` of a `cardFailed` round that stopped before ยืนยัน, and in
+ * `jobs.error` (the failure-screenshot modal); the Thai sentence only exists on the API side, so the BO labels the code.
+ */
+export const CARD_FAIL_LABEL: Readonly<Record<string, string>> = {
+  cancelled: 'ยกเลิกรอบนี้แล้ว',
+  approvalExpired: 'ไม่มีใครกดจ่ายเงินภายในเวลาที่กำหนด',
+  notApproved: 'รอบนี้ยังไม่มีคนอนุมัติให้จ่าย',
+  currencyMismatch: 'สกุลเงินบนหน้าชำระเงินไม่ตรงกับรอบนี้',
+  savedCardMissing: 'ไม่พบบัตรใบนี้ในรายการที่ TikTok จำไว้',
+  cvvRequired: 'ต้องกรอก CVV — แก้ข้อมูลบัตรใน BO',
+  cardExpired: 'บัตรหมดอายุแล้ว',
+  cardMissing: 'ไม่พบบัตรของรอบนี้',
+  channelDisabled: 'ช่องทางบัตรปิดอยู่ที่เซิร์ฟเวอร์',
+  rejected: 'TikTok ปฏิเสธการชำระเงิน',
+  advertiserSuspended: 'บัญชีโฆษณาถูกระงับ (TikTok) — เติมเงินไม่ได้',
+  amountMismatch: 'ยอดของบิลไม่ตรงกับรอบนี้ — ไม่กดจ่าย',
+  billUnverified: 'ตรวจยอดของบิลก่อนจ่ายไม่ได้ — ไม่กดจ่าย',
+  payNotClicked: 'ยังไม่ได้กดปุ่มชำระเงิน (ปุ่มกดไม่ได้หรือไม่พบ) — บัตรไม่ถูกตัดเงิน',
+  unknown: 'จ่ายด้วยบัตรไม่สำเร็จ'
+}
+
+/**
+ * BUG-140 (N-7) — the text to show for a stored failure value. Only an **exact** known code is replaced; a free Thai
+ * sentence (TikTok's own message, a worker text), a non-card reason (`notLoggedIn`, a login job's code) or anything
+ * unknown comes back unchanged, so the value is never blank. `null` / empty stay as given.
+ */
+export function cardFailLabel<T extends string | null | undefined>(value: T): T | string {
+  if (typeof value !== 'string') return value
+  const code = value.trim()
+  return Object.hasOwn(CARD_FAIL_LABEL, code) ? CARD_FAIL_LABEL[code]! : value
+}
+
+/**
+ * BUG-140 (F-1) — the card map belongs to **top-up** jobs only. `FailureScreenshotView.jobType` is `'login' | 'discover' | 'topup'` and
+ * a login job stores `LoginErrorCode`, a discover job `DiscoverErrorCode`; both contain `unknown` (and `notLoggedIn`), which would read as
+ * "จ่ายด้วยบัตรไม่สำเร็จ". Any other job type shows the stored text exactly as the API sent it.
+ */
+export function failureShotErrorText(jobType: string | null | undefined, error: string): string {
+  return jobType === 'topup' ? cardFailLabel(error) : error
+}
+
+/**
+ * BUG-140 (F-1) — `topups.error` holds a bare card code only on a `cardFailed` round (`failCardRound`: `opts.message || reason`, and
+ * `unknown` of the stale-round sweep). A `qrFailed` round always carries the flow's Thai text (`TOPUP_GENERIC_ERROR` or a message), so it is
+ * never mapped; only `cardFailed` goes through the card map.
+ */
+export function topupErrorText(topup: Pick<TopupView, 'status' | 'error'>): string | null {
+  return topup.status === 'cardFailed' ? cardFailLabel(topup.error) : topup.error
+}
+
+/**
+ * BUG-140 (N-10) — a stopped round whose error says ยืนยัน was **already clicked** (a bill may exist on TikTok). The API
+ * writes it in `topups.error` in three wordings (`CONFIRM_CLICKED_WARNING` "แต่กดยืนยันไปแล้วหนึ่งครั้ง (… อย่ากดซ้ำ)" ·
+ * the bill gate's `BILL_STOP_BEFORE_QR` "กดยืนยันและกดขอ QR ไปแล้วหนึ่งครั้ง (… อย่ากดซ้ำ)" · the lost-job
+ * `ORPHAN_CONFIRM_WARNING` "อาจกดยืนยันไปแล้ว (… อย่ากดซ้ำ)"); the stable parts are the phrase "กดยืนยัน[และกดขอ QR ]ไปแล้ว"
+ * and the closing "อย่ากดซ้ำ". Only a `qrFailed` / `cardFailed` row is looked at (the two states that offer "ลองใหม่").
+ */
+export const TOPUP_CONFIRM_CLICKED_MARKER = /กดยืนยัน(?:และกดขอ QR )?ไปแล้ว|อย่ากดซ้ำ/
+
+export function topupSaysConfirmClicked(topup: Pick<TopupView, 'status' | 'error'> | null | undefined): boolean {
+  if (!topup) return false
+  return (topup.status === 'qrFailed' || topup.status === 'cardFailed') && TOPUP_CONFIRM_CLICKED_MARKER.test(topup.error ?? '')
+}
+
+/** BUG-140 (N-10) — the warning shown in every retry confirmation of such a round (popover, card confirm dialog, bulk modal) */
+export const TOPUP_CONFIRM_CLICKED_WARNING_TITLE = 'รอบก่อนกดยืนยันที่ TikTok ไปแล้ว'
+export const TOPUP_CONFIRM_CLICKED_WARNING_TEXT = 'บิลถูกสร้างที่ TikTok แล้ว — ตรวจที่หน้า TikTok ก่อนลองใหม่ · การลองใหม่จะกดยืนยันอีกครั้งและสร้างบิลใบใหม่'

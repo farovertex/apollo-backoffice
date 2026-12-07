@@ -2916,7 +2916,7 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
           'color': 'neutral',
           'class': 'shrink-0',
           'aria-label': `ภาพหน้าจอตอน job ล้มของ ${a.label ?? a.loginEmail}`,
-          'title': `ภาพหน้าจอตอน job ล้ม · ${FAILURE_SCREENSHOT_TYPE_LABEL[fail.jobType] ?? fail.jobType} · ${fail.error} · ${formatDateTime(fail.at)}`,
+          'title': `ภาพหน้าจอตอน job ล้ม · ${FAILURE_SCREENSHOT_TYPE_LABEL[fail.jobType] ?? fail.jobType} · ${failureShotErrorText(fail.jobType, fail.error)} · ${formatDateTime(fail.at)}`,
           'data-testid': 'ta-fail-shot',
           'data-job-id': fail.jobId,
           'data-job-type': fail.jobType,
