@@ -698,7 +698,7 @@ const rangeTo = computed(() => Math.min(historyPage.value * LIMIT, historyTotal.
                   <td class="border-b border-default px-2 py-2">
                     <TopupsStatusBadge :topup="row" testid="tp-row-status" />
                     <p v-if="(row.status === 'qrFailed' || row.status === 'cardFailed') && row.error" class="mt-0.5 max-w-48 text-xs break-words text-error" data-testid="tp-row-error">
-                      {{ row.error }}
+                      {{ topupErrorText(row) }}
                     </p>
                     <p v-else-if="row.status === 'verifying'" class="mt-0.5 text-xs whitespace-nowrap text-muted" data-testid="tp-row-check-info">
                       {{ topupCheckInfo(row) }}

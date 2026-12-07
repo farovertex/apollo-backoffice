@@ -39,12 +39,15 @@ const props = withDefaults(defineProps<{
   bcLabel?: string
   /** BUG-125 — `org_id` behind `bcLabel` (`data-org-id` / `title`) */
   bcOrgId?: string | null
+  /** BUG-140 (N-10) — the retried round already pressed ยืนยัน (a bill may exist on TikTok): show the warning above the accept box */
+  confirmClicked?: boolean
 }>(), {
   cardSummaryText: '',
   busy: false,
   deferred: false,
   bcLabel: '',
-  bcOrgId: null
+  bcOrgId: null,
+  confirmClicked: false
 })
 
 const emit = defineEmits<{ confirm: [] }>()
@@ -123,6 +126,8 @@ const amountText = computed(() => {
             {{ cardSummaryText || (last4 ? cardMask(last4) : '—') }}
           </dd>
         </dl>
+
+        <TopupsConfirmClickedWarning v-if="confirmClicked" testid="tp-card-confirm-warning" />
 
         <UCheckbox
           v-model="accepted"

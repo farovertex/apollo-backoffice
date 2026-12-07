@@ -82,6 +82,8 @@ const props = withDefaults(defineProps<{
   defaultAmountCurrency?: string | null
   /** `qrFailed` → the button reads "ลองใหม่" and carries `data-retry="true"` */
   retry?: boolean
+  /** BUG-140 (N-10) — the failed round says ยืนยัน was already clicked: the confirmation repeats the warning (never blocks) */
+  confirmClicked?: boolean
   /** `ta-adv-topup-pay` in the slide-over, `tp-row-retry` in the `/topups` table */
   triggerTestid?: string
   size?: 'xs' | 'sm' | 'md'
@@ -117,6 +119,7 @@ const props = withDefaults(defineProps<{
   defaultAmount: undefined,
   defaultAmountCurrency: null,
   retry: false,
+  confirmClicked: false,
   triggerTestid: 'ta-adv-topup-pay',
   size: 'xs',
   disabled: false,
@@ -610,7 +613,9 @@ function failToast(message: string, status: number | undefined) {
     />
 
     <template #content>
-      <form :class="showBcBlock ? 'flex w-72 flex-col gap-2 p-3' : 'flex w-60 flex-col gap-2 p-3'" @submit.prevent="onSubmit">
+      <form :class="showBcBlock || retry && confirmClicked ? 'flex w-72 max-w-[calc(100vw-2rem)] flex-col gap-2 p-3' : 'flex w-60 flex-col gap-2 p-3'" @submit.prevent="onSubmit">
+        <!-- BUG-140 (N-10) — the failed round already pressed ยืนยัน: a bill may exist on TikTok, retrying makes another -->
+        <TopupsConfirmClickedWarning v-if="retry && confirmClicked" testid="ta-adv-topup-confirm-warning" size="sm" />
         <!--
           BUG-125 — multi-BC login, account level: which Business Center receives the money (never preselected;
           locked when the surface is scoped to one BC). Not rendered at all for a single-BC login.
@@ -815,6 +820,7 @@ function failToast(message: string, status: number | undefined) {
     :account-name="accountName"
     :bc-org-id="cardBc?.orgId ?? null"
     :bc-label="cardBc?.label ?? ''"
+    :confirm-clicked="retry && confirmClicked"
     @created="onCardCreated"
   />
 </template>

@@ -161,6 +161,7 @@ async function onCancel() {
       :default-amount="defaultAmount"
       :default-amount-currency="defaultAmountCurrency"
       :retry="actions.retry"
+      :confirm-clicked="actions.retry && topupSaysConfirmClicked(topup)"
       :trigger-testid="payTestid"
       :size="size"
       :disabled="busy"
