@@ -26,6 +26,11 @@
  *    local table), exactly like the pay popovers;
  *  - `balanceCurrency` null → the two number inputs are disabled, `ta-edit-auto-currency-unknown` explains why and
  *    `ta-edit-auto-balance` posts one `POST /topups/accounts/:id/balance` (disabled without a `bcOrgId`).
+ *    BUG-125 — on a **multi-BC** login (`organizationCount >= 2`) the read must name the BC: the modal reads
+ *    `GET …/organizations` once per open, `ta-edit-auto-balance-bc` lists the live BCs (name + `…last4` + that BC's
+ *    balance, nothing preselected), the button stays disabled until one is picked and posts `{ bcOrgId }`. 404
+ *    `ไม่พบ org` / 409 `bcOrgMissing` land in `ta-edit-error` with the API's text. Single-BC: no list, no request,
+ *    the POST without a body exactly as before.
  * The block is sent **whole** under `autoTopupConfig` and **only when it differs** from the row's effective
  * config, inside the same single diff PATCH as the other five fields (atomic: a 400/403/409/503 writes nothing,
  * keeps the modal open and shows the API's own text in `ta-edit-error`). `autoTopupChannel` is never sent again.
@@ -64,7 +69,7 @@ import type { FetchError } from 'ofetch'
 import type { FormSubmitEvent, ModalProps } from '@nuxt/ui'
 import type { ApiErrorBody } from '#shared/types/auth'
 import type { PaymentCardView, PaymentCardsResponse } from '#shared/types/payment-cards'
-import type { PatchAccountAutoTopupConfig, PatchAccountBody, TikTokAccount } from '#shared/types/tiktok-accounts'
+import type { AccountBalanceBody, PatchAccountAutoTopupConfig, PatchAccountBody, TikTokAccount } from '#shared/types/tiktok-accounts'
 import type { AccountBalanceResponse, TopupChannel } from '#shared/types/topups'
 import type { AdGroupGuardMode, AdGroupGuardRule } from '#shared/types/ad-group-guard'
 import type { AdGroupGuardDraft, AdGroupGuardDraftErrors } from '~/utils/ad-group-guard'
@@ -110,6 +115,17 @@ const { pending: prefixesPending, error: prefixesError } = prefixOptions
 // ── the account's own numbers ────────────────────────────────────────────────────────────────────────────────────────
 /** `null` = the account's currency is not known yet (no Sync / no balance read) — every money rule is off then */
 const currency = computed(() => props.account?.balanceCurrency || null)
+/**
+ * BUG-133 — the account row's currency is the last balance read of **one** BC (`balanceOrgId`), not of the login: on a
+ * multi-BC login, or when that BC is not the one the row stands for (a sub BC that went missing from Sync since), the
+ * suffix next to the numbers below is only that BC's currency — say whose. `''` = the number is the account's own.
+ */
+const currencyOwnerText = computed(() => {
+  const account = props.account
+  if (!account?.balanceOrgId || !currency.value) return ''
+  if (!isMultiBcAccount(account) && !balanceOrgIsForeign(account)) return ''
+  return `สกุล ${currency.value} นี้มาจาก${balanceOrgText(account)} เท่านั้น — BC อื่นอาจใช้สกุลอื่น ตรวจก่อนตั้งค่า`
+})
 
 /** FEAT-053/FEAT-075 — one `GET /topups/options` per open; a failure is silent and the local table takes over */
 const { options: topupOptions, load: loadOptions, reset: resetOptions } = useTopupOptions()
@@ -419,6 +435,7 @@ function resetForm() {
   guardServerErrors.value = {}
   balanceRequested.value = false
   balanceBusy.value = false
+  balanceOrgId.value = undefined
 }
 
 watch(open, (isOpen) => {
@@ -432,6 +449,8 @@ watch(open, (isOpen) => {
       // exactly one `GET payment-cards` + one `GET /topups/options` per open
       void loadCards(account.id)
       void loadOptions(account.id)
+      // BUG-125 — only a multi-BC login needs its BC list (single-BC: no extra request)
+      if (isMultiBcAccount(account)) void loadBalanceOrgs(account.id)
     }
   } else {
     // nothing of the account's cards or limits survives a closed modal
@@ -440,6 +459,7 @@ watch(open, (isOpen) => {
     cardsPending.value = false
     cardsClosed.value = null
     resetOptions()
+    resetBalanceOrgs()
     prefixOptions.reset()
   }
 })
@@ -448,8 +468,22 @@ watch(open, (isOpen) => {
 /** true once this open fired the request: the job runs in the background, the modal has to be reopened to see it */
 const balanceRequested = ref(false)
 const balanceBusy = ref(false)
+// BUG-125 — a multi-BC login reads the balance of the BC the admin names (one GET of the org list per open)
+const balanceMultiBc = computed(() => isMultiBcAccount(props.account))
+const { live: balanceOrgs, pending: balanceOrgsPending, error: balanceOrgsError, load: loadBalanceOrgs, reset: resetBalanceOrgs } = useAccountOrgs()
+/** the BC picked for "ดึงยอดตอนนี้" — never preselected */
+const balanceOrgId = ref<string | undefined>(undefined)
+const balanceOrgItems = computed(() => balanceOrgs.value.map(org => ({
+  label: `${bcOrgLabel(org.name, org.orgId)} · ${bcOrgBalanceText(org) || BC_NO_BALANCE_TEXT}`,
+  value: org.orgId
+})))
 /** the API answers 400 "กด Sync ก่อน" without a BC — say it on the button instead of firing that request */
-const balanceBlocked = computed(() => props.account?.bcOrgId ? null : AUTO_SYNC_FIRST)
+const balanceBlocked = computed(() => {
+  if (!props.account?.bcOrgId) return AUTO_SYNC_FIRST
+  if (!balanceMultiBc.value) return null
+  if (balanceOrgsError.value) return balanceOrgsError.value
+  return balanceOrgId.value ? null : 'เลือก BC ที่จะอ่านยอด'
+})
 
 async function onReadBalance() {
   const account = props.account
@@ -457,8 +491,13 @@ async function onReadBalance() {
   balanceBusy.value = true
   submitError.value = null
   try {
+    // BUG-125 — `{ bcOrgId }` only on a multi-BC login; single-BC keeps the old request with no body at all
+    const body: AccountBalanceBody | undefined = balanceMultiBc.value && balanceOrgId.value ? { bcOrgId: balanceOrgId.value } : undefined
     // retry: 0 — exactly one POST per click; an open balance job is reused by the API (`reused: true`)
-    await api<AccountBalanceResponse>(`/topups/accounts/${encodeURIComponent(account.id)}/balance`, { method: 'POST', retry: 0 })
+    await api<AccountBalanceResponse>(
+      `/topups/accounts/${encodeURIComponent(account.id)}/balance`,
+      body ? { method: 'POST', retry: 0, body } : { method: 'POST', retry: 0 }
+    )
     balanceRequested.value = true
     toast.add({ title: AUTO_BALANCE_TOAST, description: account.label ?? account.loginEmail, color: 'info' })
   } catch (e) {
@@ -791,8 +830,32 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
             </UFormField>
           </div>
 
+          <!-- BUG-133 — the number / currency above is another BC's wallet (e.g. a sub BC gone from Sync): say whose -->
+          <p
+            v-if="currency && currencyOwnerText"
+            class="text-xs break-words text-warning"
+            data-testid="ta-edit-auto-currency-owner"
+            :data-org-id="account?.balanceOrgId ?? ''"
+          >
+            {{ currencyOwnerText }}
+          </p>
+
           <div v-if="!currency" class="flex flex-wrap items-center gap-2">
             <span class="text-xs text-warning" data-testid="ta-edit-auto-currency-unknown">{{ AUTO_CURRENCY_UNKNOWN }}</span>
+            <!-- BUG-125 — multi-BC login: which BC's wallet to read (no default) -->
+            <USelect
+              v-if="balanceMultiBc"
+              v-model="balanceOrgId"
+              :items="balanceOrgItems"
+              placeholder="เลือก BC ที่จะอ่านยอด"
+              size="xs"
+              class="min-w-56"
+              :loading="balanceOrgsPending"
+              :disabled="submitting || balanceBusy || balanceRequested || balanceOrgsPending"
+              aria-label="BC ที่จะอ่านยอด"
+              data-testid="ta-edit-auto-balance-bc"
+              :data-org-id="balanceOrgId ?? ''"
+            />
             <UButton
               :label="balanceRequested ? AUTO_BALANCE_READING : AUTO_BALANCE_LABEL"
               icon="i-lucide-rotate-cw"
@@ -805,6 +868,9 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
               data-testid="ta-edit-auto-balance"
               @click="onReadBalance()"
             />
+            <span v-if="balanceMultiBc && balanceOrgsError" class="w-full text-xs text-error" data-testid="ta-edit-auto-balance-bc-error">
+              {{ balanceOrgsError }}
+            </span>
           </div>
         </div>
 

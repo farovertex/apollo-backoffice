@@ -10,6 +10,12 @@
  * FEAT-077 (spec "UI behaviour", AC-20, A9) — switch `tp-bulk-telegram` ("ส่ง Telegram ให้บัญชีที่ผูกกลุ่ม", on by
  * default, always visible): on → the body is unchanged (no key), off → `sendTelegram: false`. The API decides per
  * account whether a round goes to its prefix's group; an account that cannot simply gets an ordinary BO round.
+ *
+ * BUG-125 — the API accepts `bcOrgId` only with **one** account and refuses an account-level round of a multi-BC
+ * login without it, so this modal **never sends a multi-BC login**: such a row (`organizationCount >= 2`) cannot be
+ * picked, says why (`tp-bulk-row-multi-bc`: top it up on its own from `/tiktok-accounts`, where the BC is chosen) and
+ * names the BC its balance belongs to (`tp-bulk-balance-org`, from `balanceOrgId`). Single-BC rows and the request
+ * body (`{ tiktokAccountIds, amount }` + `sendTelegram: false` when switched off) are unchanged — never a `bcOrgId`.
  */
 import type { ModalProps } from '@nuxt/ui'
 import type { FetchError } from 'ofetch'
@@ -44,13 +50,19 @@ function accountName(a: TikTokAccount): string {
   return a.label || a.loginEmail
 }
 
+/** BUG-125 — why a multi-BC login is left out of a batch (the BC is chosen per account on /tiktok-accounts) */
+const MULTI_BC_REASON = 'บัญชีนี้มีหลาย BC — เติมทีละบัญชีที่หน้า TikTok accounts (เลือก BC)'
+
 /** why this account cannot be picked; null = it can */
 function blockedReason(a: TikTokAccount): string | null {
   if (!a.isActive) return 'บัญชีถูกปิดใช้งาน'
   if (!a.bcOrgId) return 'ยังไม่รู้ BC — กด Sync ก่อน'
+  // BUG-125 — a batch cannot name a BC per account: a multi-BC login is never sent from here
+  if (isMultiBcAccount(a)) return MULTI_BC_REASON
   if (a.topup?.active) return 'มีรอบฝากที่ยังไม่จบ'
   // TASK-topup-qr-usd (2026-10-26) — this modal is QR only; a USD account tops up by card from its own row
-  return qrChannelBlockedReason(a.balanceCurrency)
+  // BUG-133 — a number that is another BC's wallet says nothing about the currency this batch would charge: the API decides
+  return qrChannelBlockedReason(balanceOrgIsForeign(a) ? undefined : a.balanceCurrency)
 }
 
 const visible = computed(() => {
@@ -149,6 +161,12 @@ async function submit() {
     submitting.value = false
   }
 }
+
+/**
+ * BUG-140 (N-10) — a picked account whose last round stopped **after** ยืนยัน was pressed (a bill may exist on TikTok): this batch
+ * would press ยืนยัน again for it. Never blocks — the submit button stays; the admin sees the warning and the names first.
+ */
+const confirmClickedPicked = computed(() => accounts.value.filter(a => selected.value.has(a.id) && topupSaysConfirmClicked(a.topup)))
 
 const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAccountId, f.error])))
 </script>
@@ -255,18 +273,53 @@ const failureById = computed(() => new Map(failures.value.map(f => [f.tiktokAcco
               <span class="flex min-w-0 flex-1 flex-col">
                 <span class="truncate font-medium text-highlighted">{{ accountName(a) }}</span>
                 <span class="truncate text-xs text-muted">{{ a.bcOrgName || a.bcOrgId || '—' }}</span>
+                <!-- BUG-125 — under the name so a phone keeps the name visible -->
+                <span
+                  v-if="blockedReason(a) === MULTI_BC_REASON"
+                  class="text-xs break-words text-warning"
+                  data-testid="tp-bulk-row-multi-bc"
+                  :data-orgs="a.organizationCount"
+                >{{ MULTI_BC_REASON }}</span>
+                <!-- BUG-140 (N-10) — the last round of this account already pressed ยืนยัน -->
+                <span
+                  v-if="topupSaysConfirmClicked(a.topup)"
+                  class="text-xs break-words text-warning"
+                  data-testid="tp-bulk-row-confirm-warning"
+                >{{ TOPUP_CONFIRM_CLICKED_WARNING_TITLE }} — ตรวจที่หน้า TikTok ก่อน</span>
               </span>
-              <span class="text-right text-xs whitespace-nowrap tabular-nums text-muted" data-testid="tp-bulk-balance">
+              <span v-if="isMultiBcAccount(a) || balanceOrgIsForeign(a)" class="flex flex-col items-end">
+                <span class="text-right text-xs whitespace-nowrap tabular-nums text-muted" data-testid="tp-bulk-balance">
+                  {{ balanceText(a.balanceAmount, a.balanceCurrency) || '—' }}
+                </span>
+                <!-- BUG-125 — a multi-BC login's account-level number always says whose BC it is (BUG-133: and so does a single-BC login's, when it is another BC's) -->
+                <span
+                  v-if="a.balanceAmount"
+                  class="text-right text-xs whitespace-nowrap"
+                  :class="a.balanceOrgId ? 'text-muted' : 'text-warning'"
+                  :title="a.balanceOrgId ?? undefined"
+                  data-testid="tp-bulk-balance-org"
+                  :data-org-id="a.balanceOrgId ?? ''"
+                >{{ balanceOrgText(a) }}</span>
+              </span>
+              <span v-else class="text-right text-xs whitespace-nowrap tabular-nums text-muted" data-testid="tp-bulk-balance">
                 {{ balanceText(a.balanceAmount, a.balanceCurrency) || '—' }}
               </span>
               <span v-if="failureById.get(a.id)" class="max-w-48 text-xs text-error" data-testid="tp-bulk-row-error">
                 {{ failureById.get(a.id) }}
               </span>
-              <span v-else-if="blockedReason(a)" class="max-w-48 text-xs text-muted">
+              <span v-else-if="blockedReason(a) && blockedReason(a) !== MULTI_BC_REASON" class="max-w-48 text-xs text-muted">
                 {{ blockedReason(a) }}
               </span>
             </label>
           </div>
+        </div>
+
+        <!-- BUG-140 (N-10) — a picked account's last round already pressed ยืนยัน: repeat the warning before the batch is sent -->
+        <div v-if="confirmClickedPicked.length" class="flex flex-col gap-1">
+          <TopupsConfirmClickedWarning testid="tp-bulk-confirm-warning" />
+          <p class="text-xs break-words text-warning" data-testid="tp-bulk-confirm-warning-accounts">
+            บัญชีที่เกี่ยวข้อง ({{ confirmClickedPicked.length }}): {{ confirmClickedPicked.map(accountName).join(', ') }}
+          </p>
         </div>
 
         <div class="flex flex-wrap justify-end gap-2">

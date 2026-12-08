@@ -222,6 +222,7 @@ import type { FetchError } from 'ofetch'
 import type { ApiErrorBody } from '#shared/types/auth'
 import type { DiscoverJobResponse } from '#shared/types/advertisers'
 import type {
+  AccountBalanceBody,
   AccountsResponse,
   BcAdvCreateAccepted,
   BcAdvCreateLatestResponse,
@@ -816,8 +817,12 @@ async function pollAccount(key: string) {
   }
 }
 
-function startPoll(kind: PollKind, id: string, done: AccountPoll['done'], onDone: AccountPoll['onDone']) {
-  const key = `${kind}:${id}`
+/**
+ * `tag` (BUG-125) makes several loops of the same kind on one account possible — the per-BC balance reads of a
+ * multi-BC login (`balance:<id>:<orgId>`) must not swallow each other or the account-level read (`balance:<id>`).
+ */
+function startPoll(kind: PollKind, id: string, done: AccountPoll['done'], onDone: AccountPoll['onDone'], tag = '') {
+  const key = tag ? `${kind}:${id}:${tag}` : `${kind}:${id}`
   if (polls.has(key)) return
   polls.set(key, {
     accountId: id,
@@ -1129,6 +1134,8 @@ async function onReloadBalance(account: TikTokAccount) {
       },
       (next) => {
         setBalanceLoading(account.id, false)
+        // BUG-125 — the read landed on one BC's org row too: an open org panel shows the per-BC balances
+        if (isMultiBcAccount(next) && orgsById.value[account.id]) void loadOrgs(account.id, true)
         if (next.balanceAt !== before && next.balanceAmount) {
           toast.add({ title: `Balance ${balanceText(next.balanceAmount, next.balanceCurrency)}`, description: label, color: 'success' })
         } else if (next.balanceError) {
@@ -1148,12 +1155,88 @@ async function onReloadBalance(account: TikTokAccount) {
   }
 }
 
+// ── BUG-125 · balance of one Business Center of a multi-BC login (org panel `ta-org-balance-reload`) ───────────────
+/** `<accountId>:<orgId>` of every per-BC balance read being followed */
+const orgBalanceLoading = ref(new Set<string>())
+function setOrgBalanceLoading(key: string, on: boolean) {
+  const next = new Set(orgBalanceLoading.value)
+  if (on) next.add(key)
+  else next.delete(key)
+  orgBalanceLoading.value = next
+}
+/** org ids of this account whose balance read is followed (prop of `OrganizationRows`) */
+function orgBalanceLoadingFor(accountId: string): string[] {
+  const prefix = `${accountId}:`
+  return [...orgBalanceLoading.value].filter(k => k.startsWith(prefix)).map(k => k.slice(prefix.length))
+}
+
+/** after the job: re-read the org panel and say what this BC's read gave (the API's own error text) */
+async function afterOrgBalance(account: TikTokAccount, org: BcOrganization, key: string) {
+  setOrgBalanceLoading(key, false)
+  await loadOrgs(account.id, true)
+  const fresh = orgsById.value[account.id]?.data?.find(o => o.orgId === org.orgId)
+  const label = `${account.label ?? account.loginEmail} · ${bcOrgLabel(org.name, org.orgId)}`
+  if (fresh?.balanceError && fresh.balanceAt === org.balanceAt) {
+    toast.add({ title: 'Could not read the balance', description: `${label}: ${fresh.balanceError}`, color: 'error' })
+  } else if (fresh?.balanceAmount && fresh.balanceAt !== org.balanceAt) {
+    toast.add({ title: `Balance ${bcOrgBalanceText(fresh)}`, description: label, color: 'success' })
+  }
+}
+
+/**
+ * `POST /topups/accounts/:id/balance { bcOrgId }` — reads **this BC's** wallet (the API writes it to the org row and,
+ * on success, to the account row with `balanceOrgId`). Followed like the account-level read, on its own poll key.
+ */
+async function onReloadOrgBalance(account: TikTokAccount, org: BcOrganization) {
+  const key = `${account.id}:${org.orgId}`
+  if (orgBalanceLoading.value.has(key) || balanceBlockedReason(account)) return
+  setOrgBalanceLoading(key, true)
+  try {
+    const body: AccountBalanceBody = { bcOrgId: org.orgId }
+    // retry: 0 — exactly one POST per click; an open job of the same BC is reused by the API (`reused: true`)
+    const res = await api<AccountBalanceResponse>(`/topups/accounts/${encodeURIComponent(account.id)}/balance`, { method: 'POST', retry: 0, body })
+    toast.add({
+      title: res.reused ? 'Balance reload already queued' : 'Reloading balance…',
+      description: `${account.label ?? account.loginEmail} · ${bcOrgLabel(org.name, org.orgId)}`,
+      color: 'info'
+    })
+    let seen = false
+    startPoll(
+      'balance',
+      account.id,
+      (next) => {
+        if (next.runningJob?.id === res.jobId) seen = true
+        return next.runningJob === null || (seen && next.runningJob.id !== res.jobId)
+      },
+      () => {
+        void afterOrgBalance(account, org, key)
+      },
+      org.orgId
+    )
+  } catch (e) {
+    setOrgBalanceLoading(key, false)
+    const err = e as FetchError<Partial<ApiErrorBody>>
+    // 404 `ไม่พบ org` / 409 `bcOrgMissing` / `inactive` / `noBcOrg` — the API's own text
+    toast.add({
+      title: 'Could not reload the balance',
+      description: err.data?.error ?? err.message ?? 'Unexpected error',
+      color: err.statusCode === 409 ? 'warning' : 'error'
+    })
+  }
+}
+
 /** an SSE `topup` event (or the answer of a mutation) replaces the account-level round of its account */
 function patchTopup(topup: TopupView) {
   if (topup.level !== 'account') return
   topupById.value = new Map(topupById.value).set(topup.tiktokAccountId, topup)
   // a paid round also moved the account's balance — re-read the list once so the Balance column follows
-  if (topup.status === 'paid') void refresh()
+  if (topup.status === 'paid') {
+    void refresh()
+    // BUG-125 — and the balance of the round's BC: an open org panel of that login re-reads its rows
+    if (orgsById.value[topup.tiktokAccountId]?.data && bcLiveOrgs(orgsById.value[topup.tiktokAccountId]?.data).length >= 2) {
+      void loadOrgs(topup.tiktokAccountId, true)
+    }
+  }
 }
 
 const { start: startLive, stop: stopLive } = useTopupsLive({ onTopup: patchTopup })
@@ -2833,7 +2916,7 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
           'color': 'neutral',
           'class': 'shrink-0',
           'aria-label': `ภาพหน้าจอตอน job ล้มของ ${a.label ?? a.loginEmail}`,
-          'title': `ภาพหน้าจอตอน job ล้ม · ${FAILURE_SCREENSHOT_TYPE_LABEL[fail.jobType] ?? fail.jobType} · ${fail.error} · ${formatDateTime(fail.at)}`,
+          'title': `ภาพหน้าจอตอน job ล้ม · ${FAILURE_SCREENSHOT_TYPE_LABEL[fail.jobType] ?? fail.jobType} · ${failureShotErrorText(fail.jobType, fail.error)} · ${formatDateTime(fail.at)}`,
           'data-testid': 'ta-fail-shot',
           'data-job-id': fail.jobId,
           'data-job-type': fail.jobType,
@@ -3024,7 +3107,8 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
               'data-amount': a.balanceAmount ?? ''
             }, '—'),
         canPay.value
-          ? h(UTooltip, { text: blocked ?? 'Reload balance' }, () => h('span', { class: 'inline-flex' }, [
+          // BUG-125 — on a multi-BC login this button (no body) reads the root BC; every BC has its own in the org panel
+          ? h(UTooltip, { text: blocked ?? (isMultiBcAccount(a) ? `Reload balance (${bcOrgLabel(a.bcOrgName, a.bcOrgId)})` : 'Reload balance') }, () => h('span', { class: 'inline-flex' }, [
               h(UButton, {
                 'icon': 'i-lucide-rotate-cw',
                 'color': 'neutral',
@@ -3040,6 +3124,17 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
           : null
       ])
       const children = [amountLine]
+      // BUG-125 — a multi-BC login's account-level number always names its BC (`balanceOrgId`); no such line on a
+      // single-BC row (its cell stays exactly as before)
+      // BUG-133 — … unless that number is another BC's wallet (e.g. a sub BC that went missing since): then say whose
+      if ((isMultiBcAccount(a) || balanceOrgIsForeign(a)) && (a.balanceAmount || a.balanceError)) {
+        children.push(h('span', {
+          'class': ['max-w-48 truncate whitespace-nowrap text-xs', a.balanceOrgId ? 'text-muted' : 'text-warning'],
+          'title': a.balanceOrgId ?? BALANCE_ORG_UNKNOWN_TEXT,
+          'data-testid': 'ta-balance-org',
+          'data-org-id': a.balanceOrgId ?? ''
+        }, balanceOrgText(a, orgsById.value[a.id]?.data)))
+      }
       if (loading) {
         children.push(h('span', { class: 'text-xs text-muted' }, 'Reading…'))
       } else if (a.balanceAt) {
@@ -3107,7 +3202,10 @@ const columns = computed<TableColumn<TikTokAccount>[]>(() => [
           busy: !!topup && busyId.value === topup.id,
           // FEAT-051 — the account's own currency and name decide the card option and fill the confirm dialog
           balanceCurrency: a.balanceCurrency,
-          accountName: a.bcOrgName || a.label || a.loginEmail,
+          // BUG-125 — a multi-BC login names the login here; the BC that receives the money is its own line
+          accountName: isMultiBcAccount(a) ? (a.label || a.loginEmail) : (a.bcOrgName || a.label || a.loginEmail),
+          // BUG-125 — a multi-BC login picks the BC in the popover (a retry is locked to the failed round's BC)
+          organizationCount: a.organizationCount,
           onCreated: patchTopup,
           onOpen: onOpenTopup,
           onRecheck: recheckTopup,
@@ -3557,6 +3655,9 @@ const showTable = computed(() => !error.value && !isEmpty.value && !isWorkspaceE
                 :tt-link-pending="ttLinkPendingOrgs(row.original.id)"
                 :tt-accounts="ttAccountsFor(row.original.id)"
                 :tt-unlink-pending="ttUnlinkPendingFor(row.original.id)"
+                :can-pay="canPay"
+                :balance-blocked="balanceBlockedReason(row.original)"
+                :balance-loading="orgBalanceLoadingFor(row.original.id)"
                 @retry="loadOrgs(row.original.id, true)"
                 @sync="org => onSync(row.original, org.orgId)"
                 @advertisers="org => openAdvertisers(row.original, org)"
@@ -3566,6 +3667,8 @@ const showTable = computed(() => !error.value && !isEmpty.value && !isWorkspaceE
                 @tt-link="org => onAskTtLink(row.original, org)"
                 @tt-accounts-retry="org => loadTtAccounts(row.original.id, org.orgId, true)"
                 @tt-unlink="({ org, tt }) => onAskTtUnlink(row.original, org, tt)"
+                @balance="org => onReloadOrgBalance(row.original, org)"
+                @topup-created="patchTopup"
               />
             </template>
           </UTable>

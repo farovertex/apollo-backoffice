@@ -36,6 +36,8 @@
 // `formatInt` is auto-imported inside the Nuxt app; the explicit import is what makes `tests/unit/*.test.ts`
 // (plain vitest, no Nuxt runtime) able to import this module by relative path.
 import { REPORT_DASH, formatClock, formatInt } from './reports'
+// BUG-132 — `bc-balance.ts` imports this file back for `balanceAmountText`; both only call each other at run time
+import { bcOrgLabel } from './bc-balance'
 import type { AdminRole } from '#shared/types/auth'
 import type { PaymentCardView } from '#shared/types/payment-cards'
 import type { AccountAutoTopupCard, TikTokAccount } from '#shared/types/tiktok-accounts'
@@ -400,6 +402,39 @@ export function retryAmount(topup: TopupView | null | undefined): number | undef
   return topup && Number.isInteger(topup.amount) ? topup.amount : undefined
 }
 
+/** upper-case currency code; `null` for empty / missing (= unknown) */
+export function normCurrency(c: string | null | undefined): string | null {
+  return (c ?? '').trim().toUpperCase() || null
+}
+
+/**
+ * BUG-133 (round 2) — must the amount in the pay popover's field be cleared? A figure is never shown or sent under another
+ * currency than the one it was written in. Pure so the rule is unit-tested.
+ *  - `amountCurrency`: the currency the figure was written in — the typed amount: the unit shown when it was typed (`null` =
+ *    no unit was shown, it adopts the next one); a retry prefill: the failed round's own currency (`null` = unknown).
+ *  - `fromPrefill`: the figure is still the untouched retry prefill (the admin has not typed since).
+ *  - `shown`: the unit the label prints now (`null` = none printed — multi-BC before a BC is chosen).
+ *  - `settled`: the currency the options answer says will be charged; `undefined` = not answered yet, `null` = answered
+ *    "unknown".
+ * Kept only when the two currencies are known and equal. A prefill whose currency is unknown is cleared; so is a prefill when
+ * the answer cannot name the currency (a typed amount is left alone then, as before — submit stays blocked on that anyway).
+ */
+export function shouldClearAmount(input: {
+  amountCurrency: string | null | undefined
+  fromPrefill: boolean
+  shown: string | null | undefined
+  settled: string | null | undefined
+}): boolean {
+  const own = normCurrency(input.amountCurrency)
+  if (!own) return input.fromPrefill
+  const shown = normCurrency(input.shown)
+  if (shown && shown !== own) return true
+  if (input.settled === undefined) return false
+  const settled = normCurrency(input.settled)
+  if (!settled) return input.fromPrefill
+  return settled !== own
+}
+
 /** "ตรวจแล้ว 3 ครั้ง · ล่าสุด 12:35" (+ the error of the last check) — `ta-adv-topup-check-info` */
 export function topupCheckInfo(topup: TopupView | null | undefined): string {
   if (!topup) return ''
@@ -473,10 +508,25 @@ export function topupTelegramLine(topup: TopupView | null | undefined): TopupTel
   }
 }
 
-/** what the round tops up: the advertiser's name, or for an account-level round the BC name / account label */
+/**
+ * BUG-132 — the Business Center an account-level round pays for, as `<name> …last4`: the round's own `bcOrgName`; when
+ * the view does not carry it (`null` / an API that predates the field) and the round names a BC (`bcOrgId`) the view
+ * cannot prove that BC is the login's root, so it prints `BC …last4` rather than the root's name (`account.bcOrgName`).
+ * `''` for an advertiser-level round, and for a legacy account-level round without any `bcOrgId` (the caller then falls
+ * back to the login's own name).
+ */
+export function topupBcLabel(topup: TopupView | null | undefined): string {
+  if (!topup || topup.level !== 'account' || !topup.bcOrgId) return ''
+  return bcOrgLabel(topup.bcOrgName, topup.bcOrgId)
+}
+
+/** what the round tops up: the advertiser's name, or for an account-level round the BC it pays for / the account label */
 export function topupTargetName(topup: TopupView | null | undefined): string {
   if (!topup) return ''
-  if (topup.level === 'account') return topup.account?.bcOrgName || topup.account?.label || 'BC'
+  if (topup.level === 'account') {
+    // BUG-132 — the ROUND's BC, never the login's root name; only a legacy round with no `bcOrgId` reads the root name
+    return topupBcLabel(topup) || topup.account?.bcOrgName || topup.account?.label || 'BC'
+  }
   return topup.advertiser?.name ?? ''
 }
 
@@ -789,3 +839,73 @@ export const TOPUP_ADVERTISER_SUSPENDED = 'บัญชีโฆษณาถู�
 export function topupSaysSuspended(topup: Pick<TopupView, 'status' | 'error'>): boolean {
   return (topup.status === 'qrFailed' || topup.status === 'cardFailed') && (topup.error ?? '').startsWith(TOPUP_ADVERTISER_SUSPENDED)
 }
+
+/**
+ * BUG-140 (N-7) — Thai text of every `CardFailReason` of the API (`CARD_FAIL_TEXT` in apollo-api `src/topup/card-rules.ts`,
+ * copied byte for byte). The API keeps the **code** in `topups.error` of a `cardFailed` round that stopped before ยืนยัน, and in
+ * `jobs.error` (the failure-screenshot modal); the Thai sentence only exists on the API side, so the BO labels the code.
+ */
+export const CARD_FAIL_LABEL: Readonly<Record<string, string>> = {
+  cancelled: 'ยกเลิกรอบนี้แล้ว',
+  approvalExpired: 'ไม่มีใครกดจ่ายเงินภายในเวลาที่กำหนด',
+  notApproved: 'รอบนี้ยังไม่มีคนอนุมัติให้จ่าย',
+  currencyMismatch: 'สกุลเงินบนหน้าชำระเงินไม่ตรงกับรอบนี้',
+  savedCardMissing: 'ไม่พบบัตรใบนี้ในรายการที่ TikTok จำไว้',
+  cvvRequired: 'ต้องกรอก CVV — แก้ข้อมูลบัตรใน BO',
+  cardExpired: 'บัตรหมดอายุแล้ว',
+  cardMissing: 'ไม่พบบัตรของรอบนี้',
+  channelDisabled: 'ช่องทางบัตรปิดอยู่ที่เซิร์ฟเวอร์',
+  rejected: 'TikTok ปฏิเสธการชำระเงิน',
+  advertiserSuspended: 'บัญชีโฆษณาถูกระงับ (TikTok) — เติมเงินไม่ได้',
+  amountMismatch: 'ยอดของบิลไม่ตรงกับรอบนี้ — ไม่กดจ่าย',
+  billUnverified: 'ตรวจยอดของบิลก่อนจ่ายไม่ได้ — ไม่กดจ่าย',
+  payNotClicked: 'ยังไม่ได้กดปุ่มชำระเงิน (ปุ่มกดไม่ได้หรือไม่พบ) — บัตรไม่ถูกตัดเงิน',
+  unknown: 'จ่ายด้วยบัตรไม่สำเร็จ'
+}
+
+/**
+ * BUG-140 (N-7) — the text to show for a stored failure value. Only an **exact** known code is replaced; a free Thai
+ * sentence (TikTok's own message, a worker text), a non-card reason (`notLoggedIn`, a login job's code) or anything
+ * unknown comes back unchanged, so the value is never blank. `null` / empty stay as given.
+ */
+export function cardFailLabel<T extends string | null | undefined>(value: T): T | string {
+  if (typeof value !== 'string') return value
+  const code = value.trim()
+  return Object.hasOwn(CARD_FAIL_LABEL, code) ? CARD_FAIL_LABEL[code]! : value
+}
+
+/**
+ * BUG-140 (F-1) — the card map belongs to **top-up** jobs only. `FailureScreenshotView.jobType` is `'login' | 'discover' | 'topup'` and
+ * a login job stores `LoginErrorCode`, a discover job `DiscoverErrorCode`; both contain `unknown` (and `notLoggedIn`), which would read as
+ * "จ่ายด้วยบัตรไม่สำเร็จ". Any other job type shows the stored text exactly as the API sent it.
+ */
+export function failureShotErrorText(jobType: string | null | undefined, error: string): string {
+  return jobType === 'topup' ? cardFailLabel(error) : error
+}
+
+/**
+ * BUG-140 (F-1) — `topups.error` holds a bare card code only on a `cardFailed` round (`failCardRound`: `opts.message || reason`, and
+ * `unknown` of the stale-round sweep). A `qrFailed` round always carries the flow's Thai text (`TOPUP_GENERIC_ERROR` or a message), so it is
+ * never mapped; only `cardFailed` goes through the card map.
+ */
+export function topupErrorText(topup: Pick<TopupView, 'status' | 'error'>): string | null {
+  return topup.status === 'cardFailed' ? cardFailLabel(topup.error) : topup.error
+}
+
+/**
+ * BUG-140 (N-10) — a stopped round whose error says ยืนยัน was **already clicked** (a bill may exist on TikTok). The API
+ * writes it in `topups.error` in three wordings (`CONFIRM_CLICKED_WARNING` "แต่กดยืนยันไปแล้วหนึ่งครั้ง (… อย่ากดซ้ำ)" ·
+ * the bill gate's `BILL_STOP_BEFORE_QR` "กดยืนยันและกดขอ QR ไปแล้วหนึ่งครั้ง (… อย่ากดซ้ำ)" · the lost-job
+ * `ORPHAN_CONFIRM_WARNING` "อาจกดยืนยันไปแล้ว (… อย่ากดซ้ำ)"); the stable parts are the phrase "กดยืนยัน[และกดขอ QR ]ไปแล้ว"
+ * and the closing "อย่ากดซ้ำ". Only a `qrFailed` / `cardFailed` row is looked at (the two states that offer "ลองใหม่").
+ */
+export const TOPUP_CONFIRM_CLICKED_MARKER = /กดยืนยัน(?:และกดขอ QR )?ไปแล้ว|อย่ากดซ้ำ/
+
+export function topupSaysConfirmClicked(topup: Pick<TopupView, 'status' | 'error'> | null | undefined): boolean {
+  if (!topup) return false
+  return (topup.status === 'qrFailed' || topup.status === 'cardFailed') && TOPUP_CONFIRM_CLICKED_MARKER.test(topup.error ?? '')
+}
+
+/** BUG-140 (N-10) — the warning shown in every retry confirmation of such a round (popover, card confirm dialog, bulk modal) */
+export const TOPUP_CONFIRM_CLICKED_WARNING_TITLE = 'รอบก่อนกดยืนยันที่ TikTok ไปแล้ว'
+export const TOPUP_CONFIRM_CLICKED_WARNING_TEXT = 'บิลถูกสร้างที่ TikTok แล้ว — ตรวจที่หน้า TikTok ก่อนลองใหม่ · การลองใหม่จะกดยืนยันอีกครั้งและสร้างบิลใบใหม่'

@@ -89,7 +89,7 @@ const survivedD7Rate = computed(() => ratioOrNull(props.summary.d7.survived, pro
           :by-currency="summary.spendByCurrency ?? {}"
           :unconverted="summary.spendUnconverted ?? null"
         />
-        <span>ยอดฝาก {{ formatDecimal(summary.utm.depositAmount) }}</span>
+        <span>ยอดฝาก {{ formatDecimal(summary.utm?.depositAmount ?? null) }}</span>
       </span>
     </div>
   </div>

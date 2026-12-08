@@ -9,6 +9,17 @@
  * Submit → exactly one `POST /bc-pixels` (`retry: 0`) with `{ siteId, tiktokAccountId, bcOrgId, name, replace }`
  * → 202 → the modal closes and emits `created`; the page follows the create job. 409 → the API's `error` verbatim:
  * `nameTaken` under the name field, anything else in `bpx-create-error`; the modal stays open.
+ *
+ * FEAT-106 (v1.14 §D.2, AC-4..12) — "ดึงข้อมูล mssg ใหม่" (`bpx-create-mssg-sync[data-state]`), next to the site select
+ * once the list has loaded. Target = the chosen site's `mssgAccountId`; no site chosen → the one account of the list
+ * when every site belongs to it, else disabled with `bpx-create-mssg-sync-hint`. One press = one
+ * `POST /mssg-accounts/:id/sync` (`retry: 0`), then `useMssgPoll` follows `GET /mssg-accounts/:id` every 2 s while
+ * THAT job is open (one loop, never two reads in flight, stopped on close / unmount / deadline). Meanwhile the button
+ * reads "กำลังดึงข้อมูล mssg…" and submit is disabled; the site select stays usable. `completed` → one
+ * `GET /bc-pixels/options`, then (site still listed) one `?siteId=` that keeps the site, login, BC, a typed name and
+ * `replace` when they still exist (`loadOptions(id, keep)`; a normal site change still clears the form); a site no
+ * longer listed is unselected. `failed` / `cancelled` / deadline / 409 / 404 → `bpx-create-mssg-sync-error`, nothing
+ * reloaded. Opening the modal, choosing a site and reopening never call `/mssg-accounts/*`.
  */
 import * as z from 'zod'
 import type { FormSubmitEvent, ModalProps } from '@nuxt/ui'
@@ -20,6 +31,7 @@ import type {
   PixelOptionsSiteResponse,
   PixelOptionsSitesResponse
 } from '#shared/types/bc-pixels'
+import type { MssgAccountView } from '#shared/types/mssg-accounts'
 
 const emit = defineEmits<{
   created: [accepted: PixelCreateAccepted]
@@ -36,6 +48,8 @@ const toast = useToast()
 const sites = ref<PixelOptionSite[]>([])
 const sitesPending = ref(false)
 const sitesError = ref<string | null>(null)
+/** the list has been read once in this opening (the refresh button shows from then on) */
+const sitesLoaded = ref(false)
 let sitesSeq = 0
 
 async function loadSites() {
@@ -46,6 +60,7 @@ async function loadSites() {
     const res = await api<PixelOptionsSitesResponse>('/bc-pixels/options', { retry: 0 })
     if (s !== sitesSeq) return
     sites.value = res.sites ?? []
+    sitesLoaded.value = true
   } catch (e) {
     if (s !== sitesSeq) return
     sitesError.value = bcPixelFailure(e, 'โหลดรายการเว็บไม่สำเร็จ').message
@@ -85,20 +100,64 @@ const serverNameError = ref<string | null>(null)
 const submitting = ref(false)
 const submitError = ref<string | null>(null)
 
-async function loadOptions(id: string) {
+/** what the post-sync reload keeps of the form (v1.14 §D.2) */
+interface KeptForm {
+  accountId: string | undefined
+  orgId: string | undefined
+  name: string
+  /** the name differs from the suggestion it was prefilled with → the user's own */
+  nameTyped: boolean
+  replace: boolean
+}
+
+function keepForm(): KeptForm {
+  return {
+    accountId: accountId.value,
+    orgId: orgId.value,
+    name: state.name,
+    nameTyped: !!options.value && state.name !== (options.value.suggestedName ?? ''),
+    replace: replace.value
+  }
+}
+
+/** the kept login / BC when they still exist in the new options (else the usual auto-pick), the typed name, `replace` */
+function applyKept(res: PixelOptionsSiteResponse, kept: KeptForm) {
+  state.name = kept.nameTyped ? kept.name : (res.suggestedName ?? '')
+  replace.value = !!res.currentPixel && kept.replace
+  const usable = res.accounts.filter(accountUsable)
+  const acc = usable.find(a => a.id === kept.accountId) ?? (usable.length === 1 ? usable[0] : undefined)
+  const orgs = acc?.orgs ?? []
+  // a changed login re-runs the `accountId` watcher below, which picks the same way (single org or none)
+  accountId.value = acc?.id
+  orgId.value = acc && acc.id === kept.accountId && orgs.some(o => o.orgId === kept.orgId)
+    ? kept.orgId
+    : orgs.length === 1 ? orgs[0]!.orgId : undefined
+}
+
+/**
+ * `kept` absent = a site change: the form starts over. `kept` given = the reload after an mssg refresh of the same
+ * site: the old options stay until the answer (the fields show the skeleton meanwhile) and the form is carried over.
+ */
+async function loadOptions(id: string, kept?: KeptForm) {
   const s = ++optionsSeq
   optionsPending.value = true
   optionsError.value = null
-  options.value = null
-  accountId.value = undefined
-  orgId.value = undefined
-  replace.value = false
   serverNameError.value = null
   submitError.value = null
+  if (!kept) {
+    options.value = null
+    accountId.value = undefined
+    orgId.value = undefined
+    replace.value = false
+  }
   try {
     const res = await api<PixelOptionsSiteResponse>('/bc-pixels/options', { retry: 0, query: { siteId: id } })
     if (s !== optionsSeq) return
     options.value = res
+    if (kept) {
+      applyKept(res, kept)
+      return
+    }
     state.name = res.suggestedName ?? ''
     // one login → chosen for the user (its BC follows below)
     const usable = res.accounts.filter(accountUsable)
@@ -116,6 +175,8 @@ watch(siteId, (id) => {
   else {
     optionsSeq++
     options.value = null
+    optionsPending.value = false
+    optionsError.value = null
   }
 })
 
@@ -178,12 +239,120 @@ const canSubmit = computed(() =>
   && !!orgId.value
   && !nameError.value
   && (!currentPixel.value || replace.value)
+  && !optionsPending.value
+  && !syncing.value
   && !submitting.value
 )
+
+// ── v1.14 §D.2 "ดึงข้อมูล mssg ใหม่" ────────────────────────────────────────────────────────────────────────────────
+/** bumped on every open and close: an answer of an earlier opening is dropped */
+let openGen = 0
+/** the `mssgSync` job this press started (the poll follows the account until THIS job ends) */
+const syncJobId = ref<string | null>(null)
+const syncPosting = ref(false)
+const syncReloading = ref(false)
+const syncError = ref<string | null>(null)
+
+const syncPoll = useMssgPoll({
+  read: id => api<MssgAccountView>(`/mssg-accounts/${encodeURIComponent(id)}`, { retry: 0 }),
+  onUpdate: () => {},
+  // the account's `job` is its latest one: a newer job there means ours already ended
+  needsPoll: view => !!syncJobId.value && view.job?.id === syncJobId.value && mssgJobIsOpen(view.job),
+  onEnd: (view) => {
+    void onSyncEnd(view)
+  },
+  onGone: () => endSync(BC_PIXEL_MSSG_SYNC_TEXT.notFound),
+  onTimeout: () => endSync(bcPixelMssgSyncFailedText(MSSG_POLL_TIMEOUT_TEXT))
+})
+
+/** POST in flight, job followed, or the options re-read after it */
+const syncing = computed(() => syncPosting.value || syncPoll.polling.value.length > 0 || syncReloading.value)
+
+/** the chosen site's mssg account; no site chosen → the single account of the list, if there is exactly one */
+const syncTarget = computed<string | null>(() => {
+  if (siteId.value) {
+    return sites.value.find(x => x.id === siteId.value)?.mssgAccountId
+      ?? options.value?.site.mssgAccountId
+      ?? null
+  }
+  const ids = new Set(sites.value.map(x => x.mssgAccountId).filter(Boolean))
+  return ids.size === 1 ? [...ids][0]! : null
+})
+const showSyncHint = computed(() => sitesLoaded.value && sites.value.length > 0 && !syncTarget.value && !syncing.value)
+
+function endSync(error: string | null) {
+  syncJobId.value = null
+  syncError.value = error
+}
+
+function stopSync() {
+  openGen++
+  syncPoll.stopAll()
+  syncJobId.value = null
+  syncPosting.value = false
+  syncReloading.value = false
+}
+
+async function startSync() {
+  const id = syncTarget.value
+  if (!id || syncing.value || submitting.value) return
+  const gen = openGen
+  syncError.value = null
+  syncPosting.value = true
+  try {
+    // retry: 0 — exactly one POST per press (a retry would queue a second sync job)
+    const view = await api<MssgAccountView>(`/mssg-accounts/${encodeURIComponent(id)}/sync`, { method: 'POST', retry: 0 })
+    if (gen !== openGen) return
+    syncJobId.value = view.job?.id ?? null
+    if (view.job && mssgJobIsOpen(view.job)) syncPoll.follow(id)
+    else await onSyncEnd(view)
+  } catch (e) {
+    if (gen !== openGen) return
+    // 409 → the mssg conflict text of `reason` (jobInProgress / notConnected / profileMissing); no poll
+    const f = mssgFailure(e, BC_PIXEL_MSSG_SYNC_TEXT.failed)
+    endSync(f.status === 404 ? BC_PIXEL_MSSG_SYNC_TEXT.notFound : f.message)
+  } finally {
+    if (gen === openGen) syncPosting.value = false
+  }
+}
+
+async function onSyncEnd(view: MssgAccountView) {
+  const ours = syncJobId.value
+  syncJobId.value = null
+  const status = view.job && ours && view.job.id === ours ? view.job.status : null
+  if (status === 'failed' || status === 'cancelled') {
+    endSync(bcPixelMssgSyncFailedText(view.lastError?.code ? mssgErrorText(view.lastError.code) : null))
+    return
+  }
+  // completed — or a newer job of the account already replaced ours in the view: re-read either way (toast only for ours)
+  await reloadAfterSync(status === 'completed')
+}
+
+/** one `GET /bc-pixels/options`, then (site chosen and still listed) one `?siteId=` that keeps the form */
+async function reloadAfterSync(announce: boolean) {
+  const gen = openGen
+  syncReloading.value = true
+  try {
+    await loadSites()
+    if (gen !== openGen || sitesError.value) return
+    const id = siteId.value
+    if (id) {
+      if (sites.value.some(x => x.id === id)) await loadOptions(id, keepForm())
+      else siteId.value = undefined // the watcher clears the options
+    }
+    if (gen !== openGen) return
+    if (announce && !optionsError.value) toast.add({ title: BC_PIXEL_MSSG_SYNC_TEXT.done, color: 'success' })
+  } finally {
+    if (gen === openGen) syncReloading.value = false
+  }
+}
 
 function reset() {
   sitesSeq++
   optionsSeq++
+  stopSync()
+  syncError.value = null
+  sitesLoaded.value = false
   siteId.value = undefined
   options.value = null
   optionsError.value = null
@@ -200,6 +369,9 @@ watch(open, (isOpen) => {
   if (isOpen) {
     reset()
     void loadSites()
+  } else {
+    // closing stops the follow-up; reopening never starts a sync (AC-11)
+    stopSync()
   }
 }, { immediate: true })
 
@@ -267,30 +439,61 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
         </UAlert>
 
         <UFormField label="เว็บ" name="siteId" required>
-          <USelectMenu
-            v-model="siteId"
-            :items="siteItems"
-            value-key="id"
-            :search-input="{ placeholder: 'ค้นหาเว็บ' }"
-            :loading="sitesPending"
-            :disabled="sitesPending || submitting"
-            :placeholder="sitesPending ? 'กำลังโหลด…' : 'เลือกเว็บ'"
-            icon="i-lucide-globe"
-            class="w-full"
-            data-testid="bpx-create-site"
+          <div class="flex flex-wrap items-center gap-2">
+            <USelectMenu
+              v-model="siteId"
+              :items="siteItems"
+              value-key="id"
+              :search-input="{ placeholder: 'ค้นหาเว็บ' }"
+              :loading="sitesPending"
+              :disabled="sitesPending || submitting"
+              :placeholder="sitesPending ? 'กำลังโหลด…' : 'เลือกเว็บ'"
+              icon="i-lucide-globe"
+              class="min-w-0 grow basis-60"
+              data-testid="bpx-create-site"
+            >
+              <template #item-trailing="{ item }">
+                <UBadge
+                  v-if="item.hasPixel"
+                  color="warning"
+                  variant="subtle"
+                  size="sm"
+                  class="whitespace-nowrap"
+                >
+                  {{ BC_PIXEL_TEXT.hasPixel }}
+                </UBadge>
+              </template>
+            </USelectMenu>
+            <UButton
+              v-if="sitesLoaded"
+              :label="syncing ? BC_PIXEL_MSSG_SYNC_TEXT.syncing : BC_PIXEL_MSSG_SYNC_TEXT.button"
+              icon="i-lucide-refresh-cw"
+              color="neutral"
+              variant="outline"
+              :loading="syncing"
+              :disabled="!syncTarget || syncing || submitting"
+              :data-state="syncing ? 'syncing' : 'idle'"
+              class="shrink-0"
+              data-testid="bpx-create-mssg-sync"
+              @click="startSync"
+            />
+          </div>
+          <p
+            v-if="showSyncHint"
+            class="mt-1.5 text-xs text-muted"
+            data-testid="bpx-create-mssg-sync-hint"
           >
-            <template #item-trailing="{ item }">
-              <UBadge
-                v-if="item.hasPixel"
-                color="warning"
-                variant="subtle"
-                size="sm"
-                class="whitespace-nowrap"
-              >
-                {{ BC_PIXEL_TEXT.hasPixel }}
-              </UBadge>
-            </template>
-          </USelectMenu>
+            {{ BC_PIXEL_MSSG_SYNC_TEXT.hint }}
+          </p>
+          <p
+            v-if="syncError"
+            class="mt-1.5 flex items-start gap-1.5 text-xs text-error"
+            role="alert"
+            data-testid="bpx-create-mssg-sync-error"
+          >
+            <UIcon name="i-lucide-circle-x" class="mt-0.5 size-3.5 shrink-0" />
+            <span class="min-w-0 break-words">{{ syncError }}</span>
+          </p>
         </UFormField>
 
         <div v-if="optionsPending" class="space-y-2">

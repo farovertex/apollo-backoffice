@@ -177,6 +177,11 @@ export interface TopupView {
   account: { id: string, label: string | null, loginEmail: string | null, bcOrgName: string | null }
   /** BC `org_id` of an account-level round */
   bcOrgId: string | null
+  /**
+   * BUG-132 — the name of the BC the round pays for (`bcOrgId`); `null` = unknown. Optional here so the BO also reads an
+   * API that predates the field (`undefined`): `account.bcOrgName` is the login's ROOT BC name, **not** this one.
+   */
+  bcOrgName?: string | null
   amount: number
   currency: string
   status: TopupStatus
@@ -296,6 +301,14 @@ export interface TopupCreateResponse {
 export interface AccountTopupBody extends TopupChannelBody {
   tiktokAccountIds: string[]
   amount: number
+  /**
+   * BUG-125 — the Business Center that receives the money (`org_id` of a `bc_organizations` row of that login).
+   * Allowed **only with exactly one account** (more → 400 `ระบุ BC (bcOrgId) ได้กับคำสั่งที่มีบัญชีเดียวเท่านั้น`);
+   * an org that is not this login's → whole-request 404 `ไม่พบ org`. The BO sends it **only** for a multi-BC login
+   * (`organizationCount >= 2`, where the API refuses the row without it: `บัญชีนี้มีหลาย BC — ระบุ BC ที่จะเติม
+   * (bcOrgId)`); a single-BC login keeps the old body without the key, byte for byte.
+   */
+  bcOrgId?: string
 }
 
 /** one row of `POST /topups/accounts` 200 — an account that could not start does not fail the others */
@@ -326,10 +339,14 @@ export interface TopupCardLimit {
   autoAmount: number | null
 }
 
-/** FEAT-053 (api-contract §1) — `card.account`, present only when `tiktokAccountId` was sent */
+/**
+ * FEAT-053 (api-contract §1) — `card.account`, present only when `tiktokAccountId` was sent.
+ * BUG-125 — `GET /topups/options?tiktokAccountId=&bcOrgId=` answers the currency / minimum / QR support **of that
+ * BC** (same shape); `bcOrgId` without `tiktokAccountId` → 400, an org that is not this login's → 404 `ไม่พบ org`.
+ */
 export interface TopupOptionsAccount {
   tiktokAccountId: string
-  /** `balanceCurrency` of the account, uppercase; `null` = not known yet */
+  /** `balanceCurrency` of the account (BUG-125: of the BC asked for with `bcOrgId`), uppercase; `null` = not known yet */
   currency: string | null
   /** `null` = that currency is not in the server's table, or the currency is unknown */
   limit: TopupCardLimit | null
@@ -382,7 +399,10 @@ export interface TopupOptionsTelegram {
   reason: string | null
 }
 
-/** `POST /topups/accounts/:id/balance` 202 — `reused` = a balance job of this account was already queued */
+/**
+ * `POST /topups/accounts/:id/balance` 202 — `reused` = a balance job of this account was already queued
+ * (BUG-125: an open job **of the same BC**; the optional body is `AccountBalanceBody` in `tiktok-accounts.ts`)
+ */
 export interface AccountBalanceResponse {
   jobId: string
   reused: boolean

@@ -24,6 +24,12 @@
  * (`useTopupOptions`, next to the one `GET payment-cards`) so the per-day cap of this account can be shown under
  * the amount (`tp-card-remaining-today`). A currency without `maxPerDay`, or an options request that did not
  * answer 200, renders **no** such element and changes nothing else — the payment is never blocked by it.
+ *
+ * BUG-125 — `bcOrgId` (set by the pay popover for a multi-BC login, and for any popover scoped to a BC — a retry / row / org entry) is the Business Center that receives
+ * the money: the account-level body gains `bcOrgId`, the options read is scoped to it
+ * (`?tiktokAccountId=&bcOrgId=`) and the header names it (`tp-card-bc`, `bcLabel` = name + `…last4`); the confirm
+ * dialog repeats it (`tp-card-confirm-bc`). `null` (every unscoped single-BC login, every advertiser round) = no key, no
+ * element, the old request byte for byte. The API's 404 `ไม่พบ org` / row errors land in `tp-card-error` as sent.
  */
 import type { FetchError } from 'ofetch'
 import type { ModalProps } from '@nuxt/ui'
@@ -41,9 +47,21 @@ const props = withDefaults(defineProps<{
   currency?: string | null
   /** advertiser name, BC name or account label — shown in the header and in the confirm dialog */
   accountName?: string
+  /**
+   * BUG-125 — multi-BC login or a popover scoped to a BC: account level = the BC that receives the money (body `bcOrgId` + `tp-card-bc`);
+   * advertiser level = the advertiser's own BC (scopes the options read only, never in the body). `null` = not named.
+   */
+  bcOrgId?: string | null
+  /** BUG-125 — `<name> …last4` of `bcOrgId`, printed in the header and the confirm dialog */
+  bcLabel?: string
+  /** BUG-140 (N-10) — this is the retry of a round that already pressed ยืนยัน: the confirm dialog repeats the warning */
+  confirmClicked?: boolean
 }>(), {
   currency: null,
-  accountName: ''
+  accountName: '',
+  bcOrgId: null,
+  bcLabel: '',
+  confirmClicked: false
 })
 
 const emit = defineEmits<{
@@ -151,8 +169,8 @@ watch(open, (isOpen) => {
     confirmOpen.value = false
     cards.value = []
     void loadCards()
-    // FEAT-053 — exactly one `GET /topups/options` per open
-    void loadOptions(props.tiktokAccountId)
+    // FEAT-053 — exactly one `GET /topups/options` per open (BUG-125: of the named BC, when there is one)
+    void loadOptions(props.tiktokAccountId, props.bcOrgId)
   } else {
     // ★ nothing of the card survives a closed modal
     resetForm()
@@ -198,6 +216,8 @@ async function submit() {
       const body: AccountTopupBody = {
         tiktokAccountIds: [props.tiktokAccountId],
         amount: props.amount as number,
+        // BUG-125 — the BC shown in `tp-card-bc` (multi-BC, or a popover scoped to a BC); an unscoped single-BC keeps the old body
+        ...(props.bcOrgId ? { bcOrgId: props.bcOrgId } : {}),
         ...common
       }
       const res = await api<AccountTopupResponse>('/topups/accounts', { method: 'POST', retry: 0, body })
@@ -260,6 +280,14 @@ function succeed(topup: TopupView) {
             data-testid="tp-card-amount"
             :data-currency="currency ?? ''"
           >{{ amountText }}</span>
+          <!-- BUG-125 — multi-BC login: the Business Center that receives the money -->
+          <span
+            v-if="advertiserId === null && bcOrgId"
+            class="w-full text-xs break-words text-highlighted"
+            data-testid="tp-card-bc"
+            :data-org-id="bcOrgId"
+            :title="bcOrgId"
+          >เติมเข้า {{ bcLabel || bcOrgLabel(null, bcOrgId) }}</span>
           <!-- FEAT-053 (AC-22) — only when the server sent a `maxPerDay` for this currency -->
           <span
             v-if="remainingToday !== null"
@@ -424,10 +452,13 @@ function succeed(topup: TopupView) {
     :amount="amount"
     :currency="currency"
     :account-name="accountName"
+    :bc-label="advertiserId === null && bcOrgId ? (bcLabel || bcOrgLabel(null, bcOrgId)) : ''"
+    :bc-org-id="advertiserId === null ? bcOrgId : null"
     :last4="last4"
     :card-summary-text="confirmCardText"
     :busy="submitting"
     :deferred="later"
+    :confirm-clicked="confirmClicked"
     @confirm="submit"
   />
 </template>

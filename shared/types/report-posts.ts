@@ -188,7 +188,8 @@ export interface PostReportSummary extends SpendFxRow {
   paused: number
   d7: PostReportDecided
   spend: number
-  utm: PostReportUtmTotals
+  /** null when the cohort has no UTM key (or is empty) — same rule as `PostReportMoney.utm`; read it with `?.` */
+  utm: PostReportUtmTotals | null
   depPerBudget: number | null
   costPerDep: number | null
   /** v1.1 — same ad-level counts/rate as `PostReportBuildCounts`/`PostReportReview`, cohort-wide */
