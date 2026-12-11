@@ -2,18 +2,27 @@
  * FEAT-107 — 4alink Links (block A). Views and bodies of `api-contract.md` v1 §2–§4
  * (`GET|PUT /fouralink-account`, `POST /fouralink-account/login`, `/fouralink-links*`).
  * The BO renders exactly these fields; nothing here is computed by the API for the BO only.
+ * v1.3 (§9, spec "Addition A2"): Custom JS text / hash / script list in the snapshot, `PUT …/custom-js`, job
+ * `fouralinkCustomJsSave`. The new snapshot keys are optional on the reading side: an API or a snapshot from before
+ * v1.3 that lacks them reads as "text unknown" (`fouralinkCustomJsStatus`).
  */
 
 // ── jobs (contract §2.2, §5) ─────────────────────────────────────────────────────────────────────────────────────────
 
-export type FouralinkJobType = 'fouralinkLogin' | 'fouralinkLinkCreate' | 'fouralinkScriptRestore' | 'fouralinkRead'
+export type FouralinkJobType
+  = | 'fouralinkLogin'
+    | 'fouralinkLinkCreate'
+    | 'fouralinkScriptRestore'
+    | 'fouralinkRead'
+    /** v1.3 `PUT /fouralink-links/:id/custom-js` */
+    | 'fouralinkCustomJsSave'
 export type FouralinkJobStatus = 'pending' | 'waiting' | 'active' | 'completed' | 'failed' | 'cancelled'
 /** display only; an unknown value prints a generic text */
 export type FouralinkJobStep = 'queued' | 'openingProfile' | 'loggingIn' | 'creatingLink' | 'placingScript' | 'reading' | 'done'
 
 export interface FouralinkJobView {
   id: string
-  type: FouralinkJobType
+  type: FouralinkJobType | string
   status: FouralinkJobStatus
   step: FouralinkJobStep | string | null
   queuedAt: string | null
@@ -40,6 +49,8 @@ export type FouralinkErrorCode
     | 'workerLost'
     | 'claimLost'
     | 'browserUnreachable'
+    /** v1.3: the field changed in 4alink after the read the edit was based on; nothing written, snapshot re-read */
+    | 'fouralinkCustomJsConflict'
 
 export interface FouralinkLastError {
   code: FouralinkErrorCode | string
@@ -90,6 +101,17 @@ export interface FouralinkButton {
   href: string
 }
 
+/** v1.3 §9.1 one piece of the Custom JS field, document order */
+export type FouralinkScriptKind = 'apollo' | 'external' | 'inline' | 'other'
+
+export interface FouralinkScriptPiece {
+  kind: FouralinkScriptKind | string
+  /** `external` only: host + path, no scheme / query (≤ 200) */
+  src: string | null
+  /** line count of the piece (≥ 1) */
+  lines: number
+}
+
 export interface FouralinkSnapshot {
   readAt: string
   scriptPresent: boolean
@@ -98,6 +120,17 @@ export interface FouralinkSnapshot {
   buttons: FouralinkButton[]
   pixelsIds: string[]
   pixelCodesLast4: string[]
+  /**
+   * v1.3: the field's normalised text (CRLF → LF, trimmed). `null` = unknown (read before v1.3), too long, or a list
+   * answer (`GET /fouralink-links` never carries it). Missing key = an API before v1.3 = unknown.
+   */
+  customJs?: string | null
+  /** v1.3: sha256 hex of the normalised text; `null` exactly when the text is unknown (set also when too long) */
+  customJsHash?: string | null
+  /** v1.3: the field is longer than 100,000 characters — text not kept, edit refused */
+  customJsTooLong?: boolean
+  /** v1.3: max 50; `[]` for a snapshot written before v1.3 */
+  scripts?: FouralinkScriptPiece[]
 }
 
 export type FouralinkEventType
@@ -110,6 +143,10 @@ export type FouralinkEventType
     | 'pixelsChanged'
     | 'gone'
     | 'failed'
+    /** v1.3: a `fouralinkCustomJsSave` wrote the field */
+    | 'customJsEdited'
+    /** v1.3: a read found the field changed (not by Apollo's own save) */
+    | 'customJsChanged'
 
 /** `detail` per type (contract §2.2 events table); every key optional on the reading side */
 export interface FouralinkEventDetail {
@@ -121,6 +158,14 @@ export interface FouralinkEventDetail {
   renamed?: { from: string, to: string }[]
   count?: number
   code?: string
+  /** `customJsEdited` */
+  by?: { id: string, name: string } | null
+  /** `customJsEdited`, `customJsChanged` (`charsBefore` null when the old text was not kept) */
+  charsBefore?: number | null
+  charsAfter?: number | null
+  /** `customJsEdited` */
+  scriptPresentBefore?: boolean
+  scriptPresentAfter?: boolean
 }
 
 export interface FouralinkEvent {
@@ -182,6 +227,12 @@ export interface FouralinkRetryBody {
   alias?: string | null
 }
 
+/** v1.3 `PUT /fouralink-links/:id/custom-js` — `baseHash` = the `snapshot.customJsHash` the editor was opened with */
+export interface FouralinkCustomJsBody {
+  customJs: string
+  baseHash: string
+}
+
 /** BO only: the row action whose POST / DELETE is in flight */
 export type FouralinkRowAction = 'refresh' | 'restore' | 'retry' | 'remove'
 
@@ -202,6 +253,10 @@ export type FouralinkConflictReason
     | 'invalidState'
     | 'scriptPresent'
     | 'linkExists'
+    /** v1.3 `PUT …/custom-js`: `baseHash` ≠ the stored hash */
+    | 'staleSnapshot'
+    /** v1.3 `PUT …/custom-js`: text unknown or too long */
+    | 'customJsUnavailable'
 
 export interface FouralinkErrorBody {
   error: string

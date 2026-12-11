@@ -12,7 +12,9 @@ import type {
   FouralinkEvent,
   FouralinkJobView,
   FouralinkLastError,
-  FouralinkLinkView
+  FouralinkLinkView,
+  FouralinkScriptPiece,
+  FouralinkSnapshot
 } from '#shared/types/fouralink'
 
 // polling: 2 s / 15 min come from the shared loop engine (`useMssgPoll`, `MSSG_POLL_MS` / `MSSG_POLL_MAX_MS`), which
@@ -66,7 +68,8 @@ export const FOURALINK_ERROR_TEXT: Record<FouralinkErrorCode, string> = {
   profileProvisionFailed: 'สร้างโปรไฟล์เบราว์เซอร์กลางไม่สำเร็จ',
   workerLost: 'ระบบหยุดทำงานกลางคัน ลองใหม่อีกครั้ง',
   claimLost: 'งานหลุดจากคิวกลางคัน ลองใหม่อีกครั้ง',
-  browserUnreachable: 'เปิดเบราว์เซอร์กลางไม่ได้ ลองใหม่ภายหลัง'
+  browserUnreachable: 'เปิดเบราว์เซอร์กลางไม่ได้ ลองใหม่ภายหลัง',
+  fouralinkCustomJsConflict: 'มีคนแก้ Custom JS ใน 4alink ระหว่างนั้น ระบบไม่ได้เขียนทับ และอ่านค่าล่าสุดมาให้แล้ว'
 }
 
 export const FOURALINK_ERROR_FALLBACK = 'ทำงานกับ 4alink ไม่สำเร็จ ลองใหม่อีกครั้ง'
@@ -86,7 +89,10 @@ export const FOURALINK_CONFLICT_TEXT: Record<string, string> = {
   aliasTaken: 'ชื่อนี้มีอยู่แล้ว ลองชื่ออื่น หรือเว้นว่างให้สุ่ม',
   invalidState: 'สถานะของลิงก์เปลี่ยนไปแล้ว โหลดสถานะล่าสุดมาให้แล้ว',
   scriptPresent: 'สคริปต์ยังอยู่ในลิงก์นี้ ไม่ต้องวางกลับ',
-  linkExists: 'ลิงก์นี้ยังอยู่ใน 4alink ลบออกจากรายการได้เฉพาะลิงก์ที่สร้างไม่สำเร็จหรือไม่พบใน 4alink แล้ว'
+  linkExists: 'ลิงก์นี้ยังอยู่ใน 4alink ลบออกจากรายการได้เฉพาะลิงก์ที่สร้างไม่สำเร็จหรือไม่พบใน 4alink แล้ว',
+  staleSnapshot: 'โค้ดในระบบเปลี่ยนไปแล้ว กด \'อ่านค่าใหม่\' แล้วแก้อีกครั้ง',
+  profileMissing: 'ไม่พบโปรไฟล์เบราว์เซอร์กลางของบัญชี 4alink ให้ GOD ตั้งค่าบัญชีกลางใหม่',
+  customJsUnavailable: 'ระบบยังไม่มีโค้ด Custom JS ล่าสุดของลิงก์นี้ (ยังไม่ได้อ่าน หรือยาวเกิน 100,000 ตัวอักษร) กด \'อ่านค่าใหม่\' ก่อน'
 }
 
 // ── account ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -123,7 +129,7 @@ export function fouralinkAccountStatusColor(status: string): BadgeColor {
  * Why "+ สร้างลิงก์" is disabled (the API would answer 409 `accountNotReady`), `null` = allowed.
  * An account that could not be read does not block: the API decides.
  */
-export function fouralinkCreateBlockedReason(account: FouralinkAccountView | null): string | null {
+export function fouralinkCreateBlockedReason(account: Pick<FouralinkAccountView, 'status'> | null): string | null {
   switch (account?.status) {
     case 'notConfigured':
       return 'ยังไม่ได้ตั้งค่าบัญชีกลาง 4alink'
@@ -257,12 +263,35 @@ export const FOURALINK_STEP_TEXT: Record<string, string> = {
   done: 'เสร็จแล้ว'
 }
 
+/** `job.step` texts that differ per job type (v1.3: the Custom JS save reports `placingScript` while it writes) */
+const FOURALINK_STEP_TEXT_BY_TYPE: Record<string, Record<string, string>> = {
+  fouralinkCustomJsSave: {
+    placingScript: 'กำลังบันทึกลงช่อง Custom JS ใน 4alink',
+    reading: 'กำลังอ่านค่าที่บันทึกจาก 4alink'
+  }
+}
+
+/** what a job does, for titles ("กำลังบันทึก Custom JS") */
+export const FOURALINK_JOB_TYPE_TEXT: Record<string, string> = {
+  fouralinkLogin: 'กำลังเข้าสู่ระบบ 4alink',
+  fouralinkLinkCreate: 'กำลังสร้างลิงก์',
+  fouralinkScriptRestore: 'กำลังวางสคริปต์',
+  fouralinkRead: 'กำลังอ่านค่าจาก 4alink',
+  fouralinkCustomJsSave: 'กำลังบันทึก Custom JS'
+}
+
+export function fouralinkJobTypeText(type: string | null | undefined): string {
+  return (type && FOURALINK_JOB_TYPE_TEXT[type]) || 'กำลังทำงาน'
+}
+
 /** one line for an open job: queue state first, then the worker's step; a failed / cancelled job waits for its outcome (R4) */
 export function fouralinkJobProgressText(job: FouralinkJobView | null | undefined): string {
   if (!job) return FOURALINK_STEP_TEXT.queued!
   if (job.status === 'pending') return 'รอคิว'
   if (job.status === 'waiting') return 'กำลังจะเริ่ม'
   if (job.status === 'failed' || job.status === 'cancelled') return FOURALINK_TEXT.awaitingOutcome
+  const byType = job.step ? FOURALINK_STEP_TEXT_BY_TYPE[job.type]?.[job.step] : undefined
+  if (byType) return byType
   if (job.step && FOURALINK_STEP_TEXT[job.step]) return FOURALINK_STEP_TEXT[job.step]!
   return 'กำลังทำงาน'
 }
@@ -413,6 +442,14 @@ export function fouralinkEventText(event: FouralinkEvent): string {
       return 'ไม่พบลิงก์นี้ใน 4alink แล้ว'
     case 'failed':
       return `งานไม่สำเร็จ: ${fouralinkErrorText(d.code)}`
+    case 'customJsEdited': {
+      const by = d.by?.name ? `แก้ Custom JS โดย ${d.by.name}` : 'แก้ Custom JS'
+      if (d.scriptPresentBefore === true && d.scriptPresentAfter === false) return `${by} · ${FOURALINK_CUSTOM_JS_TEXT.historyMarkerRemoved}`
+      if (d.scriptPresentBefore === false && d.scriptPresentAfter === true) return `${by} · ${FOURALINK_CUSTOM_JS_TEXT.historyMarkerAdded}`
+      return by
+    }
+    case 'customJsChanged':
+      return 'Custom JS ถูกแก้ใน 4alink'
     default:
       return 'มีการเปลี่ยนแปลง'
   }
@@ -492,4 +529,163 @@ export function fouralinkFailure(e: unknown, fallback: string): FouralinkFailure
   if (!message && status === 403) message = 'คุณไม่มีสิทธิ์ใช้งานส่วนนี้'
   if (!message && status === 400) message = body?.issues?.[0]?.message
   return { status, body, message: message ?? fallback }
+}
+
+// ── Custom JS: script list, viewer, editor (v1.3 §9, spec "Addition A2") ───────────────────────────────────────────
+
+/** API limit on the normalised text (spec A10, contract §9.2) */
+export const FOURALINK_CUSTOM_JS_MAX = 100_000
+/** Apollo's opening marker (spec "Apollo's script block"); `GET /fouralink-links/script` → `marker` is preferred when loaded */
+export const FOURALINK_MARKER = '/* apollo:clickbutton */'
+
+export const FOURALINK_CUSTOM_JS_TEXT = {
+  listTitle: 'สคริปต์ในช่อง Custom JS',
+  empty: 'ช่อง Custom JS ว่าง',
+  unknown: 'ยังไม่ได้อ่านโค้ด กด \'อ่านค่าใหม่\'',
+  tooLong: 'ช่อง Custom JS ยาวเกิน 100,000 ตัวอักษร ระบบไม่ได้เก็บโค้ดไว้ จึงแสดงและแก้จาก Apollo ไม่ได้ แก้ได้ใน 4alink เท่านั้น',
+  loading: 'กำลังโหลดโค้ด…',
+  loadFailed: 'โหลดโค้ด Custom JS ไม่สำเร็จ',
+  listCapped: 'แสดง 50 ส่วนแรกเท่านั้น',
+  refresh: 'อ่านค่าใหม่',
+  edit: 'แก้ไข Custom JS',
+  saving: 'กำลังบันทึก Custom JS',
+  // editor
+  modalTitle: 'แก้ไข Custom JS',
+  modalNote: 'โค้ดนี้จะแทนที่ช่อง Custom JS ทั้งช่องใน 4alink และทำงานบนหน้าสาธารณะของลิงก์ ระบบไม่ตรวจหรือแก้โค้ดให้',
+  markerMissing: 'ไม่มีสคริปต์ ClickButton ของ Apollo — การกดปุ่มในหน้านี้จะไม่ถูกนับ',
+  insertScript: 'ใส่สคริปต์ ClickButton',
+  overLimit: 'ยาวเกิน 100,000 ตัวอักษร บันทึกไม่ได้',
+  save: 'บันทึก',
+  cancel: 'ยกเลิก',
+  confirmNoMarker: 'บันทึกโดยไม่มีสคริปต์ ClickButton?',
+  confirmNoMarkerHint: 'การกดปุ่มบนหน้านี้จะไม่ถูกนับเป็น ClickButton จนกว่าจะวางสคริปต์กลับ',
+  confirmNoMarkerYes: 'บันทึกโดยไม่มีสคริปต์',
+  confirmNoMarkerNo: 'กลับไปแก้',
+  confirmDiscard: 'ทิ้งการแก้ไขที่ยังไม่ได้บันทึก?',
+  confirmDiscardYes: 'ทิ้งการแก้ไข',
+  confirmDiscardNo: 'แก้ต่อ',
+  saveFailed: 'บันทึก Custom JS ไม่สำเร็จ',
+  scriptLoadFailed: 'โหลดสคริปต์ ClickButton ไม่สำเร็จ',
+  keptText: 'ข้อความที่พิมพ์ไว้ยังอยู่ในกล่อง คัดลอกเก็บไว้ได้',
+  // results
+  requested: 'สั่งบันทึก Custom JS แล้ว',
+  done: 'บันทึก Custom JS แล้ว',
+  failed: 'บันทึก Custom JS ไม่สำเร็จ',
+  historyMarkerRemoved: 'เอาสคริปต์ ClickButton ออก',
+  historyMarkerAdded: 'ใส่สคริปต์ ClickButton'
+} as const
+
+/** contract §9.1 `N(text)`: CRLF → LF, then trim — the rule the API hashes, counts and compares with */
+export function fouralinkNormalizeCustomJs(text: string | null | undefined): string {
+  return (text ?? '').replace(/\r\n/g, '\n').trim()
+}
+
+/** characters the API counts against the 100,000 limit (UTF-16 units, as `String.length` on the API) */
+export function fouralinkCustomJsCount(text: string | null | undefined): number {
+  return fouralinkNormalizeCustomJs(text).length
+}
+
+export function fouralinkCustomJsOverLimit(text: string | null | undefined): boolean {
+  return fouralinkCustomJsCount(text) > FOURALINK_CUSTOM_JS_MAX
+}
+
+/** "Script present" = the text contains Apollo's opening marker (spec "Apollo's script block") */
+export function fouralinkHasMarker(text: string | null | undefined, marker: string = FOURALINK_MARKER): boolean {
+  return !!marker && (text ?? '').includes(marker)
+}
+
+/**
+ * "ใส่สคริปต์ ClickButton": append `block` after a newline when the text is not empty, and only when the marker is
+ * absent (the same rule as the API's restore). Trailing whitespace before the block is dropped so no blank line piles up.
+ */
+export function fouralinkAppendBlock(text: string, block: string, marker: string = FOURALINK_MARKER): string {
+  if (fouralinkHasMarker(text, marker)) return text
+  const base = text.replace(/\s+$/, '')
+  return base ? `${base}\n${block}` : block
+}
+
+/** the editor's text differs from the one it was opened with — compared normalised, as the API does */
+export function fouralinkCustomJsDirty(text: string, original: string): boolean {
+  return fouralinkNormalizeCustomJs(text) !== fouralinkNormalizeCustomJs(original)
+}
+
+export type FouralinkSaveBlock = 'submitting' | 'unchanged' | 'overLimit'
+
+/** why "บันทึก" is disabled, `null` = enabled */
+export function fouralinkCustomJsSaveBlock(text: string, original: string, submitting: boolean): FouralinkSaveBlock | null {
+  if (submitting) return 'submitting'
+  if (fouralinkCustomJsOverLimit(text)) return 'overLimit'
+  if (!fouralinkCustomJsDirty(text, original)) return 'unchanged'
+  return null
+}
+
+/**
+ * What the snapshot says about the field's text:
+ *   - `unknown`: no snapshot, or read before v1.3 / an API without the keys (`customJsHash` null or missing);
+ *   - `tooLong`: longer than 100,000 characters, not kept;
+ *   - `notLoaded`: the hash is known but the text is not in this view (a list answer) — the panel reads the detail;
+ *   - `empty` / `text`: the text is here.
+ */
+export type FouralinkCustomJsStatus = 'unknown' | 'tooLong' | 'notLoaded' | 'empty' | 'text'
+
+export function fouralinkCustomJsStatus(snapshot: Partial<FouralinkSnapshot> | null | undefined): FouralinkCustomJsStatus {
+  if (!snapshot) return 'unknown'
+  if (snapshot.customJsTooLong === true) return 'tooLong'
+  if (typeof snapshot.customJs === 'string') return snapshot.customJs.trim() ? 'text' : 'empty'
+  if (snapshot.customJsHash) return 'notLoaded'
+  return 'unknown'
+}
+
+/**
+ * Keep the text a detail answer brought when a later list answer (always `customJs: null`) replaces the view and the
+ * hash says it is the same text. Any other case returns `next` unchanged.
+ */
+export function fouralinkKeepCustomJs(next: FouralinkLinkView, prev: FouralinkLinkView | null | undefined): FouralinkLinkView {
+  const n = next.snapshot
+  const p = prev?.snapshot
+  if (!n || !p) return next
+  if (typeof n.customJs === 'string' || n.customJsTooLong === true || !n.customJsHash) return next
+  if (typeof p.customJs !== 'string' || p.customJsHash !== n.customJsHash) return next
+  return { ...next, snapshot: { ...n, customJs: p.customJs } }
+}
+
+/**
+ * "แก้ไข Custom JS" is shown (spec A2 "UI"; GOD / Admin = everyone who can open the page): state `ready` /
+ * `scriptPending` with a `linkId`; no open job and no failed job still waiting for its outcome; no request of this row in
+ * flight; the account usable (not `notConfigured` / `badCredentials` / `blocked`, the API would answer `accountNotReady`);
+ * and the text plus its hash are here (unknown, too long or not loaded yet → no button). Mirrors the 409s of §9.2.
+ */
+export function fouralinkCanEditCustomJs(
+  view: FouralinkLinkView,
+  account: Pick<FouralinkAccountView, 'status'> | null | undefined,
+  requestInFlight = false
+): boolean {
+  if (requestInFlight) return false
+  if (view.state !== 'ready' && view.state !== 'scriptPending') return false
+  if (!view.linkId) return false
+  if (fouralinkJobIsOpen(view.job) || fouralinkLinkAwaitsOutcome(view)) return false
+  if (fouralinkCreateBlockedReason(account ?? null)) return false
+  const status = fouralinkCustomJsStatus(view.snapshot)
+  if (status !== 'text' && status !== 'empty') return false
+  return !!view.snapshot?.customJsHash
+}
+
+/** one line of the script list (spec A2 "UI") */
+export function fouralinkScriptPieceText(piece: Pick<FouralinkScriptPiece, 'kind' | 'src' | 'lines'>): string {
+  const lines = `${typeof piece.lines === 'number' ? piece.lines : '—'} บรรทัด`
+  switch (piece.kind) {
+    case 'apollo':
+      return 'ClickButton ของ Apollo'
+    case 'external':
+      return `สคริปต์ภายนอก · ${piece.src || '—'}`
+    case 'inline':
+      return `สคริปต์ในหน้า · ${lines}`
+    default:
+      return `โค้ดอื่น · ${lines}`
+  }
+}
+
+/** "1,234" */
+export function fouralinkNumber(n: number): string {
+  return n.toLocaleString('en-US')
 }

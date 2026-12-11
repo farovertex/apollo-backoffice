@@ -24,6 +24,9 @@
  * with `FOURALINK_TEXT.outcomeTimeout`), so the end toasts and the modal read the outcome, not the old state.
  * Review R5: a page that becomes empty (last row removed, or the server answers an empty page > 1) moves to the last
  * page that still has rows and reloads.
+ * Addition A2 (contract v1.3 §9): the list never carries `snapshot.customJs`, so opening the panel reads
+ * `GET /fouralink-links/:id`; a later list answer keeps that text while the hash is unchanged (`fouralinkKeepCustomJs`).
+ * "แก้ไข Custom JS" opens `FouralinkLinksCustomJsModal` (it sends the PUT); its 202 is followed like every other job.
  */
 import type { FouralinkAccountView, FouralinkLinkView, FouralinkLinksResponse, FouralinkRowAction } from '#shared/types/fouralink'
 import type { WorkspacesResponse } from '#shared/types/workspaces'
@@ -150,7 +153,7 @@ let listSeq = 0
 const hasFilter = computed(() => !!searchDebounced.value.trim() || workspaceFilter.value !== ALL)
 
 function upsert(view: FouralinkLinkView) {
-  byId.value = { ...byId.value, [view.id]: view }
+  byId.value = { ...byId.value, [view.id]: fouralinkKeepCustomJs(view, byId.value[view.id]) }
 }
 
 function dropLink(id: string) {
@@ -205,10 +208,10 @@ async function loadList() {
       }
     }
     // keep only what something on screen still refers to
-    const keep = new Set<string>([...links.map(l => l.id), ...[createLinkId.value, panelId.value].filter((x): x is string => !!x)])
+    const keep = new Set<string>([...links.map(l => l.id), ...[createLinkId.value, panelId.value, customJsId.value].filter((x): x is string => !!x)])
     const next: Record<string, FouralinkLinkView> = {}
     for (const [id, v] of Object.entries(byId.value)) if (keep.has(id)) next[id] = v
-    for (const l of links) next[l.id] = l
+    for (const l of links) next[l.id] = fouralinkKeepCustomJs(l, byId.value[l.id])
     byId.value = next
     rowIds.value = links.map(l => l.id)
     total.value = res.total ?? links.length
@@ -290,6 +293,9 @@ function notifyLinkEnd(view: FouralinkLinkView) {
   } else if (job.type === 'fouralinkScriptRestore') {
     if (ok) toast.add({ title: 'วางสคริปต์แล้ว', description: name, color: 'success' })
     else toast.add({ title: 'วางสคริปต์ไม่สำเร็จ', description: `${name}: ${why}`, color: 'error' })
+  } else if (job.type === 'fouralinkCustomJsSave') {
+    if (ok) toast.add({ title: FOURALINK_CUSTOM_JS_TEXT.done, description: name, color: 'success' })
+    else toast.add({ title: view.state === 'gone' ? FOURALINK_TEXT.gone : FOURALINK_CUSTOM_JS_TEXT.failed, description: `${name}: ${why}`, color: error?.code === 'fouralinkCustomJsConflict' ? 'warning' : 'error' })
   } else if (job.type === 'fouralinkRead') {
     if (ok) toast.add({ title: 'อ่านค่าล่าสุดจาก 4alink แล้ว', description: name, color: 'success' })
     else toast.add({ title: view.state === 'gone' ? FOURALINK_TEXT.gone : 'อ่านค่าจาก 4alink ไม่สำเร็จ', description: `${name}: ${why}`, color: 'error' })
@@ -375,9 +381,50 @@ function onRemoved(id: string) {
 const panelOpen = ref(false)
 const panelId = ref<string | null>(null)
 const panelLink = computed(() => (panelId.value ? byId.value[panelId.value] ?? null : null))
+/** A2: the panel's read of the detail (the list has no Custom JS text) */
+const panelDetailState = ref<'loading' | 'error' | null>(null)
+let panelDetailSeq = 0
 function openPanel(id: string) {
   panelId.value = id
   panelOpen.value = true
+  void loadPanelDetail(id)
+}
+async function loadPanelDetail(id: string) {
+  const s = ++panelDetailSeq
+  panelDetailState.value = 'loading'
+  try {
+    const view = await api<FouralinkLinkView>(`/fouralink-links/${encodeURIComponent(id)}`, { retry: 0 })
+    if (s !== panelDetailSeq) return
+    upsert(view)
+    panelDetailState.value = null
+  } catch (e) {
+    if (s !== panelDetailSeq) return
+    if (fouralinkFailure(e, '').status === 404) {
+      panelDetailState.value = null
+      dropLink(id)
+      return
+    }
+    panelDetailState.value = 'error'
+  }
+}
+
+// ── Custom JS editor (A2) ───────────────────────────────────────────────────────────────────────────────────────────
+const customJsOpen = ref(false)
+const customJsId = ref<string | null>(null)
+const customJsLink = computed(() => (customJsId.value ? byId.value[customJsId.value] ?? null : null))
+function openCustomJs(row: FouralinkLinkView) {
+  if (!fouralinkCanEditCustomJs(row, account.value, !!requesting.value[row.id])) return
+  customJsId.value = row.id
+  customJsOpen.value = true
+}
+function onCustomJsSaved(view: FouralinkLinkView) {
+  upsert(view)
+  poll.links.resetTimeouts()
+  toast.add({ title: FOURALINK_CUSTOM_JS_TEXT.requested, description: linkName(view), color: 'info' })
+}
+function onCustomJsStale(id: string, reason: string | undefined) {
+  void rereadLink(id)
+  if (reason === 'accountNotReady') void loadAccount()
 }
 
 // ── page state ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -403,6 +450,7 @@ onMounted(() => {
 onUnmounted(() => {
   listSeq++
   accountSeq++
+  panelDetailSeq++
 })
 </script>
 
@@ -606,8 +654,18 @@ onUnmounted(() => {
         :now-ms="nowMs"
         :requesting="panelId ? (requesting[panelId] ?? null) : null"
         :poll-timed-out="!!panelId && poll.links.hasTimedOut(panelId)"
+        :account="account"
+        :detail-state="panelDetailState"
         @refresh="postJob($event, 'refresh')"
         @restore="postJob($event, 'restore')"
+        @edit-custom-js="openCustomJs"
+        @reload-detail="loadPanelDetail"
+      />
+      <FouralinkLinksCustomJsModal
+        v-model:open="customJsOpen"
+        :link="customJsLink"
+        @saved="onCustomJsSaved"
+        @stale="onCustomJsStale"
       />
     </template>
   </UDashboardPanel>

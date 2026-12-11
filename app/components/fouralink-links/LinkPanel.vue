@@ -10,8 +10,14 @@
  * when the API would accept it) · 2 · ปุ่มบนหน้า · 3 · Pixel (`…last4` only; the create button is disabled and sends
  * nothing — block B) · ประวัติ (events newest first). The draft's pixel name, "Active" badge and event count are block B
  * data and are not shown.
+ *
+ * Addition A2 (contract v1.3 §9, AC-38): inside card 1, "สคริปต์ในช่อง Custom JS" — the pieces of `snapshot.scripts`, the
+ * full text read-only (`fl-customjs-code`: monospace, scrolls inside its own box, never widens the panel) with "อ่านเมื่อ …",
+ * "อ่านค่าใหม่" (= refresh) and "แก้ไข Custom JS" (`fouralinkCanEditCustomJs`; the page opens the editor modal). The list
+ * answer never carries the text, so the page reads `GET /fouralink-links/:id` when the panel opens (`detailState`).
+ * Unknown text → the refresh hint, too long → its own text; neither offers the edit button.
  */
-import type { FouralinkLinkView, FouralinkRowAction, FouralinkScriptResponse } from '#shared/types/fouralink'
+import type { FouralinkAccountView, FouralinkLinkView, FouralinkRowAction, FouralinkScriptResponse } from '#shared/types/fouralink'
 
 const props = defineProps<{
   link: FouralinkLinkView | null
@@ -19,11 +25,17 @@ const props = defineProps<{
   /** the action whose POST is in flight for this link */
   requesting: FouralinkRowAction | null
   pollTimedOut: boolean
+  /** the central account (edit is hidden while it is unusable) */
+  account: FouralinkAccountView | null
+  /** the page's read of `GET /fouralink-links/:id` for this panel: `loading` / `error`, `null` = done */
+  detailState: 'loading' | 'error' | null
 }>()
 
 const emit = defineEmits<{
   refresh: [row: FouralinkLinkView]
   restore: [row: FouralinkLinkView]
+  editCustomJs: [row: FouralinkLinkView]
+  reloadDetail: [id: string]
 }>()
 
 const open = defineModel<boolean>('open', { default: false })
@@ -101,6 +113,31 @@ const events = computed(() => fouralinkEventsNewestFirst(props.link?.events))
 const buttons = computed(() => snapshot.value?.buttons ?? [])
 const pixels = computed(() => snapshot.value?.pixelCodesLast4 ?? [])
 
+// ── Custom JS (A2) ──
+const CJ = FOURALINK_CUSTOM_JS_TEXT
+const customJsStatus = computed(() => fouralinkCustomJsStatus(snapshot.value))
+const customJs = computed(() => snapshot.value?.customJs ?? '')
+const scripts = computed(() => {
+  const list = snapshot.value?.scripts
+  return Array.isArray(list) ? list : []
+})
+const customJsLines = computed(() => (customJs.value ? customJs.value.split('\n').length : 0))
+const canEditCustomJs = computed(() => !!props.link && fouralinkCanEditCustomJs(props.link, props.account, !!props.requesting))
+const savingCustomJs = computed(() => props.link?.job?.type === 'fouralinkCustomJsSave' && (jobOpen.value || awaitingOutcome.value))
+const customJsReadAt = computed(() => {
+  const s = snapshot.value
+  if (!s?.readAt) return ''
+  const parts = [`อ่านเมื่อ ${fouralinkDateTime(s.readAt)}`]
+  if (customJsStatus.value === 'text') parts.push(`${fouralinkNumber(customJs.value.length)} ตัวอักษร`, `${fouralinkNumber(customJsLines.value)} บรรทัด`)
+  return parts.join(' · ')
+})
+const SCRIPT_ICON: Record<string, string> = {
+  apollo: 'i-lucide-mouse-pointer-click',
+  external: 'i-lucide-globe',
+  inline: 'i-lucide-code',
+  other: 'i-lucide-file-text'
+}
+
 const statusAlert = computed<{ color: 'info' | 'error' | 'warning', title: string, description?: string, code: string } | null>(() => {
   const l = props.link
   if (!l) return null
@@ -108,8 +145,11 @@ const statusAlert = computed<{ color: 'info' | 'error' | 'warning', title: strin
   if (l.state === 'failed') return { color: 'error', title: FOURALINK_TEXT.createFailed, description: fouralinkErrorText(l.lastError?.code), code: l.lastError?.code ?? '' }
   if (l.state === 'gone') return { color: 'error', title: FOURALINK_TEXT.gone, description: 'ค่าด้านล่างเป็นค่าล่าสุดที่อ่านได้ก่อนลิงก์หายไป', code: l.lastError?.code ?? '' }
   if (awaitingOutcome.value) return { color: 'info', title: FOURALINK_TEXT.awaitingOutcome, code: '' }
-  if (l.lastError) return { color: 'warning', title: 'งานล่าสุดไม่สำเร็จ', description: fouralinkErrorText(l.lastError.code), code: l.lastError.code }
-  if (jobOpen.value) return { color: 'info', title: refreshing.value ? 'กำลังอ่านค่าจาก 4alink' : 'กำลังวางสคริปต์', description: fouralinkJobProgressText(l.job), code: '' }
+  if (l.lastError) {
+    const saveFailed = l.job?.type === 'fouralinkCustomJsSave' && !!fouralinkJobError(l)
+    return { color: 'warning', title: saveFailed ? CJ.failed : 'งานล่าสุดไม่สำเร็จ', description: fouralinkErrorText(l.lastError.code), code: l.lastError.code }
+  }
+  if (jobOpen.value) return { color: 'info', title: fouralinkJobTypeText(l.job?.type), description: fouralinkJobProgressText(l.job), code: '' }
   return null
 })
 
@@ -250,6 +290,101 @@ const CARD = 'flex flex-col gap-2 rounded-lg border border-default p-4'
               data-testid="fl-card-script-restore"
               @click="emit('restore', link)"
             />
+          </div>
+
+          <!-- Custom JS: script list + full code + edit (A2) -->
+          <div
+            class="flex min-w-0 flex-col gap-2 border-t border-default pt-3"
+            data-testid="fl-customjs"
+            :data-status="customJsStatus"
+            :data-saving="savingCustomJs ? 'true' : 'false'"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <h4 class="min-w-0 flex-1 basis-40 text-sm font-medium text-highlighted">
+                {{ CJ.listTitle }}
+              </h4>
+              <UButton
+                v-if="link.state === 'ready' || link.state === 'scriptPending' || link.state === 'gone'"
+                :label="CJ.refresh"
+                icon="i-lucide-refresh-cw"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                :loading="refreshing"
+                :disabled="!canRefresh"
+                data-testid="fl-customjs-refresh"
+                @click="emit('refresh', link)"
+              />
+              <UButton
+                v-if="canEditCustomJs"
+                :label="CJ.edit"
+                icon="i-lucide-square-pen"
+                color="primary"
+                variant="soft"
+                size="xs"
+                data-testid="fl-customjs-edit"
+                @click="emit('editCustomJs', link)"
+              />
+            </div>
+
+            <p v-if="customJsStatus === 'unknown'" class="text-sm text-muted" data-testid="fl-customjs-unknown">
+              {{ CJ.unknown }}
+            </p>
+
+            <template v-else-if="customJsStatus === 'notLoaded'">
+              <div v-if="detailState === 'error'" class="flex flex-wrap items-center gap-2 text-sm text-error" data-testid="fl-customjs-load-error">
+                <span>{{ CJ.loadFailed }}</span>
+                <UButton
+                  label="ลองใหม่"
+                  icon="i-lucide-rotate-ccw"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  data-testid="fl-customjs-load-retry"
+                  @click="emit('reloadDetail', link.id)"
+                />
+              </div>
+              <p v-else class="flex items-center gap-1.5 text-sm text-muted" data-testid="fl-customjs-loading">
+                <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+                {{ CJ.loading }}
+              </p>
+            </template>
+
+            <template v-else>
+              <p v-if="customJsReadAt" class="text-xs text-muted" data-testid="fl-customjs-read-at">
+                {{ customJsReadAt }}
+              </p>
+              <ul v-if="scripts.length" class="flex flex-col gap-1" data-testid="fl-customjs-scripts">
+                <li
+                  v-for="(piece, i) in scripts"
+                  :key="i"
+                  class="flex min-w-0 items-start gap-1.5 text-sm text-toned"
+                  data-testid="fl-customjs-script"
+                  :data-kind="piece.kind"
+                  :data-src="piece.src ?? ''"
+                  :data-lines="piece.lines"
+                >
+                  <UIcon :name="SCRIPT_ICON[piece.kind] ?? SCRIPT_ICON.other!" class="mt-0.5 size-4 shrink-0 text-muted" />
+                  <span class="min-w-0 break-all">{{ fouralinkScriptPieceText(piece) }}</span>
+                </li>
+              </ul>
+              <p v-if="scripts.length >= 50" class="text-xs text-muted">
+                {{ CJ.listCapped }}
+              </p>
+              <p v-if="customJsStatus === 'empty'" class="text-sm text-muted" data-testid="fl-customjs-empty">
+                {{ CJ.empty }}
+              </p>
+              <p v-else-if="customJsStatus === 'tooLong'" class="text-sm text-warning" data-testid="fl-customjs-too-long">
+                {{ CJ.tooLong }}
+              </p>
+              <pre
+                v-else-if="customJsStatus === 'text'"
+                class="max-h-80 max-w-full min-w-0 overflow-auto rounded-md border border-default bg-elevated/50 p-3 font-mono text-xs leading-5 whitespace-pre text-default"
+                tabindex="0"
+                aria-label="โค้ดในช่อง Custom JS"
+                data-testid="fl-customjs-code"
+              >{{ customJs }}</pre>
+            </template>
           </div>
         </section>
 
