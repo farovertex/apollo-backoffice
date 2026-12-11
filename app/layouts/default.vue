@@ -186,6 +186,15 @@ const links = computed(() => [[{
         open.value = false
       }
     }, {
+      // FEAT-107 — 4alink Links (bio links with the ClickButton script), between mssg Pages and Pixel; same GOD/Admin
+      // gate (Payment: no item, the page reuses `mssg-pages-access`, the API answers 403)
+      label: '4alink Links',
+      icon: 'i-lucide-link',
+      to: '/fouralink-links',
+      onSelect: () => {
+        open.value = false
+      }
+    }, {
       // FEAT-102 — Pixel (BC pixel + click event + link + activation), directly after mssg Pages; same GOD/Admin
       // gate (Payment: no item, the page reuses `mssg-pages-access`, the API answers 403)
       label: 'Pixel',
