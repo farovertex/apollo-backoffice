@@ -26,7 +26,7 @@ import type {
   OptionItem
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
-import { DESTINATION_URL, destinationOfTemplate } from '~/utils/objective'
+import { DESTINATION_URL, DESTINATION_WEBSITE_URL, destinationOfTemplate, websiteUrlOfConfig } from '~/utils/objective'
 import { adAddOnSummaryText, readAdAddOn } from '~/utils/ad-add-on'
 import { ctaValuesFrom } from '~/utils/ad-cta'
 import { hasButtonImage } from '~/utils/ad-cta-image'
@@ -92,6 +92,12 @@ const destinationPage = computed(() => instantPageOf(props.template?.config?.des
  * links to the site of the pixel chosen per advertiser (decisions 14, 17).
  */
 const isUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_URL)
+/**
+ * FEAT-108 — the Sales Website mode (`websiteUrl`): no instant page, no ad texts, no add-on, no product details; the
+ * ad keeps the post's own text and links to the URL stored in the template. Its own flag — `isUrl` stays the Lead one.
+ */
+const isWebsiteUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_WEBSITE_URL)
+const websiteUrl = computed(() => websiteUrlOfConfig(props.template?.config))
 const productDetails = computed(() => props.template?.config?.productDetails ?? null)
 const URL_TEXT = {
   texts: 'ใช้ข้อความของโพสต์ (ไม่มีข้อความโฆษณาใน template)',
@@ -258,7 +264,7 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           ข้อความ
         </dt>
         <dd class="flex min-w-0 flex-col gap-0.5" :data-testid="`${testid}-texts`">
-          <span v-if="isUrl" class="text-dimmed">{{ URL_TEXT.texts }}</span>
+          <span v-if="isUrl || isWebsiteUrl" class="text-dimmed">{{ URL_TEXT.texts }}</span>
           <template v-else-if="adTexts.length > 0">
             <span
               v-for="(text, i) in adTexts"
@@ -306,11 +312,21 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           </dd>
         </template>
 
-        <dt v-if="!isUrl" class="text-muted">
+        <!-- FEAT-108 — Sales Website: the URL stored in the template (no instant page) -->
+        <template v-if="isWebsiteUrl">
+          <dt class="text-muted">
+            เว็บไซต์
+          </dt>
+          <dd class="min-w-0 break-all text-highlighted" :title="websiteUrl ?? undefined" :data-testid="`${testid}-destination-url`">
+            {{ websiteUrl ?? '—' }}
+          </dd>
+        </template>
+
+        <dt v-if="!isUrl && !isWebsiteUrl" class="text-muted">
           อินสแตนท์เพจ
         </dt>
         <dd
-          v-if="!isUrl"
+          v-if="!isUrl && !isWebsiteUrl"
           class="flex min-w-0 flex-col gap-0.5"
           :data-testid="`${testid}-page`"
           :data-button="buttonMode"

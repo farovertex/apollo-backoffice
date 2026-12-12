@@ -13,6 +13,10 @@ export const OBJECTIVE_SALES = 'sales'
 export const OBJECTIVE_LEAD = 'leadGeneration'
 export const DESTINATION_INSTANT_PAGE = 'instantPage'
 export const DESTINATION_URL = 'url'
+/** FEAT-108 — the Sales Website destination (api-contract v1 §2): a URL of its own, no ad text / add-on / product details */
+export const DESTINATION_WEBSITE_URL = 'websiteUrl'
+/** FEAT-108 — `config.placement` of a Sales ad group template that builds on the website path */
+export const PLACEMENT_WEBSITE = 'website'
 
 /**
  * The contract's `objectiveOf(config)`: `leadGeneration` when `config.campaign.objective === 'leadGeneration'`,
@@ -29,9 +33,24 @@ export function objectiveOfTemplate(template: Pick<AdGroupTemplate, 'objective' 
   return objectiveOfConfig(template.config)
 }
 
-/** `config.destination.mode` of an ad template; anything but `url` reads as `instantPage` */
+/** `config.destination.mode` of an ad template; anything but `url` / `websiteUrl` reads as `instantPage` */
 export function destinationOfConfig(config: Partial<AdConfig> | null | undefined): AdDestinationMode {
-  return config?.destination?.mode === DESTINATION_URL ? DESTINATION_URL : DESTINATION_INSTANT_PAGE
+  const mode = config?.destination?.mode
+  if (mode === DESTINATION_URL || mode === DESTINATION_WEBSITE_URL) return mode
+  return DESTINATION_INSTANT_PAGE
+}
+
+/** FEAT-108 — the destination URL of a `websiteUrl` ad config (trimmed); `null` for every other mode / a missing url */
+export function websiteUrlOfConfig(config: Partial<AdConfig> | null | undefined): string | null {
+  const destination = config?.destination
+  if (destination?.mode !== DESTINATION_WEBSITE_URL) return null
+  const url = typeof destination.url === 'string' ? destination.url.trim() : ''
+  return url === '' ? null : url
+}
+
+/** FEAT-108 — is this ad group config a Sales ad group with the Website placement (the one that needs a `websiteUrl` ad template)? */
+export function isWebsitePlacement(config: Partial<AdGroupConfig> | null | undefined): boolean {
+  return objectiveOfConfig(config) === OBJECTIVE_SALES && config?.placement === PLACEMENT_WEBSITE
 }
 
 export function destinationOfTemplate(template: Pick<AdTemplate, 'config'> | null | undefined): AdDestinationMode {
@@ -43,6 +62,15 @@ export function destinationFor(objective: AdGroupObjective): AdDestinationMode {
   return objective === OBJECTIVE_LEAD ? DESTINATION_URL : DESTINATION_INSTANT_PAGE
 }
 
+/**
+ * FEAT-108 (api-contract v1 §3) — the destination an ad group **template** pairs with: Lead ↔ `url`, Sales `website`
+ * ↔ `websiteUrl`, every other Sales ↔ `instantPage`. `destinationFor(objective)` stays as it was (objective only).
+ */
+export function destinationForTemplate(template: Pick<AdGroupTemplate, 'objective' | 'config'> | null | undefined): AdDestinationMode {
+  if (objectiveOfTemplate(template) === OBJECTIVE_LEAD) return DESTINATION_URL
+  return isWebsitePlacement(template?.config) ? DESTINATION_WEBSITE_URL : DESTINATION_INSTANT_PAGE
+}
+
 // ── badges (page chrome — the long Thai labels of `/options` stay in the forms and filters) ─────────────────────
 export const OBJECTIVE_BADGE: Readonly<Record<AdGroupObjective, string>> = {
   sales: 'Sales',
@@ -51,7 +79,8 @@ export const OBJECTIVE_BADGE: Readonly<Record<AdGroupObjective, string>> = {
 
 export const DESTINATION_BADGE: Readonly<Record<AdDestinationMode, string>> = {
   instantPage: 'Instant Page',
-  url: 'Website URL'
+  url: 'Website URL',
+  websiteUrl: 'Website (Sales)'
 }
 
 export function objectiveBadgeColor(objective: AdGroupObjective): 'info' | 'success' {
@@ -59,6 +88,7 @@ export function objectiveBadgeColor(objective: AdGroupObjective): 'info' | 'succ
 }
 
 export function destinationBadgeColor(mode: AdDestinationMode): 'info' | 'success' {
+  // FEAT-108 — the Sales Website mode is a Sales thing: it keeps the Sales colour
   return mode === DESTINATION_URL ? 'success' : 'info'
 }
 
@@ -73,10 +103,51 @@ export const PAIRING_REASON = {
   /** an ad template card, when the selected ad group template is of the other kind */
   adtNeedsUrl: 'ad group แบบ Lead generation ใช้ได้กับ ad template แบบเว็บไซต์เท่านั้น',
   adtNeedsInstantPage: 'ad group แบบ Sales ใช้ได้กับ ad template แบบอินสแตนท์เพจเท่านั้น',
+  /**
+   * FEAT-108 (contract §3) — the new `websiteUrl` ad template and the Sales **Website** ad group template pair only
+   * with each other. An ad group card when the selected ad template is `websiteUrl` and the card is Lead / a Sales
+   * Instant Page one; an ad group card of the Website kind when the selected ad template is another mode; an ad
+   * template card when the selected ad group template is the Sales Website one.
+   */
+  agtLeadNeedsUrl: 'ad template ที่เลือกเป็นเว็บไซต์ (ยอดขาย) ใช้กับ Sales ตำแหน่ง "เว็บไซต์" เท่านั้น',
+  agtSalesNeedsWebsite: 'ad template ที่เลือกเป็นเว็บไซต์ (ยอดขาย) ใช้กับ ad group แบบ Sales ตำแหน่ง "เว็บไซต์" เท่านั้น',
+  agtWebsiteNeedsWebsiteUrl: 'ad group ตำแหน่ง "เว็บไซต์" ต้องใช้คู่กับ ad template ปลายทางเว็บไซต์ — ยอดขาย (ระบุ URL)',
+  adtNeedsWebsiteUrl: 'ad group แบบ Sales ตำแหน่ง "เว็บไซต์" ใช้ได้กับ ad template ปลายทางเว็บไซต์ (ยอดขาย) เท่านั้น',
   /** a lead ad group card, when a selected advertiser has no linked pixel */
   noPixel: (names: string[]) =>
     `advertiser ${names.join(', ')} ยังไม่ได้ link กับ pixel ตัวไหนเลย — link ที่หน้า Pixel ก่อน หรือเอาบัญชีนั้นออก`
 } as const
+
+/**
+ * Why an ad group template card cannot be picked next to the selected ad template (`null` = it can). `selected` is
+ * the destination mode of the picked ad template, `null` while none is picked. FEAT-104 texts are unchanged; the
+ * FEAT-108 pairs are in the table of api-contract §3.
+ */
+export function agtPairingReason(
+  template: Pick<AdGroupTemplate, 'objective' | 'config'>,
+  selected: AdDestinationMode | null
+): string | null {
+  if (selected === null) return null
+  const needs = destinationForTemplate(template)
+  if (needs === selected) return null
+  if (needs === DESTINATION_WEBSITE_URL) return PAIRING_REASON.agtWebsiteNeedsWebsiteUrl
+  if (selected === DESTINATION_WEBSITE_URL) {
+    return needs === DESTINATION_URL ? PAIRING_REASON.agtLeadNeedsUrl : PAIRING_REASON.agtSalesNeedsWebsite
+  }
+  return needs === DESTINATION_URL ? PAIRING_REASON.agtNeedsSales : PAIRING_REASON.agtNeedsLead
+}
+
+/** Why an ad template card cannot be picked next to the selected ad group template (`null` = it can). */
+export function adtPairingReason(
+  template: Pick<AdTemplate, 'config'>,
+  selected: Pick<AdGroupTemplate, 'objective' | 'config'> | null
+): string | null {
+  if (selected === null) return null
+  const needs = destinationForTemplate(selected)
+  if (needs === destinationOfTemplate(template)) return null
+  if (needs === DESTINATION_URL) return PAIRING_REASON.adtNeedsUrl
+  return needs === DESTINATION_WEBSITE_URL ? PAIRING_REASON.adtNeedsWebsiteUrl : PAIRING_REASON.adtNeedsInstantPage
+}
 
 // ── the campaign line (Summary / Review / orders) ────────────────────────────────────────────────────────────────
 /** what used to be the hard-coded "Sales cashback → Website conversions" */

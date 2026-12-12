@@ -42,8 +42,10 @@ export type AdIdentitySource = 'authorizedPosts'
 /**
  * FEAT-104 (api-contract v1 §2.1) — `instantPage` (Sales path, unchanged) or `url` (Website URL, Lead generation
  * path: no URL in the template — the build uses the site link of the pixel chosen per advertiser).
+ * FEAT-108 (api-contract v1 §2.1) adds `websiteUrl` — the Sales Website path: the template carries its own `url`
+ * and has no ad text / display-card add-on / product details.
  */
-export type AdDestinationMode = 'instantPage' | 'url'
+export type AdDestinationMode = 'instantPage' | 'url' | 'websiteUrl'
 /**
  * One call-to-action in the Ads Manager tree. Stored key is stable; the BO shows the Thai `label`
  * from `/options`. The runner clicks the tree node id that the key maps to.
@@ -159,8 +161,14 @@ export interface AdDestinationUrl {
   mode: 'url'
 }
 
-/** `config.destination` — discriminated on `mode` (FEAT-104 api-contract v1 §2.1). */
-export type AdDestination = AdDestinationInstantPage | AdDestinationUrl
+/** FEAT-108 — `config.destination` of a Sales Website template: strict, exactly `mode` + `url` (http(s), trimmed). */
+export interface AdDestinationWebsiteUrl {
+  mode: 'websiteUrl'
+  url: string
+}
+
+/** `config.destination` — discriminated on `mode` (FEAT-104 api-contract v1 §2.1, FEAT-108 §2.1). */
+export type AdDestination = AdDestinationInstantPage | AdDestinationUrl | AdDestinationWebsiteUrl
 
 /**
  * FEAT-104 (api-contract v1 §2.1) — `config.productDetails`, **url only** (forbidden with `instantPage`):
@@ -174,7 +182,7 @@ export interface AdProductDetails {
 
 /** narrows `config.destination` to its Instant Page variant (null for `url` / a malformed row) */
 export function instantPageOf(destination: AdDestination | null | undefined): AdDestinationInstantPage | null {
-  return destination && destination.mode !== 'url' && 'page' in destination ? destination : null
+  return destination && destination.mode !== 'url' && destination.mode !== 'websiteUrl' && 'page' in destination ? destination : null
 }
 
 /** `config.cta` — the call-to-action texts to leave checked (at least one). */
@@ -517,7 +525,7 @@ export interface AdTemplateOptions {
   identitySource: OptionItem[]
   /** `first`, `named`, `authCode` (FEAT-017; only `authCode` is offered by the form) */
   postSelection: OptionItem[]
-  /** FEAT-104 — `instantPage` / `url` (one item on an API that predates the feature) */
+  /** FEAT-104 — `instantPage` / `url` (one item on an API that predates the feature); FEAT-108 adds `websiteUrl` last */
   destinationMode: OptionItem[]
   /** `first`, `named`, `create` (FEAT-017; only `create` is offered by the form) */
   pageSelection: OptionItem[]

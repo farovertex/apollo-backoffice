@@ -184,20 +184,24 @@ import {
   CAMPAIGN_LINE,
   DESTINATION_BADGE,
   DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
   LEAD_BUILD_WARNING,
   OBJECTIVE_BADGE,
   OBJECTIVE_LEAD,
   OBJECTIVE_SALES,
   PAIRING_REASON,
   URL_DESTINATION_TEXT,
+  adtPairingReason,
+  agtPairingReason,
   defaultPixelOf,
   destinationBadgeColor,
-  destinationFor,
   destinationOfTemplate,
+  isWebsitePlacement,
   objectiveBadgeColor,
   objectiveOfTemplate,
   pixelCountLabel,
-  pixelLabel
+  pixelLabel,
+  websiteUrlOfConfig
 } from '~/utils/objective'
 
 useSeoMeta({ title: 'Launch ads' })
@@ -998,10 +1002,9 @@ const advertisersWithoutPixel = computed(() =>
 /** why an ad group card cannot be picked right now (`null` = it can) */
 function agtBlockReason(template: AdGroupTemplate): string | null {
   const objective = objectiveOfTemplate(template)
-  const dest = selectedDestination.value
-  if (dest !== null && destinationFor(objective) !== dest) {
-    return objective === OBJECTIVE_LEAD ? PAIRING_REASON.agtNeedsSales : PAIRING_REASON.agtNeedsLead
-  }
+  // FEAT-108 — the pairing table of api-contract §3 (Lead ↔ url · Sales Website ↔ websiteUrl · other Sales ↔ instantPage)
+  const pairing = agtPairingReason(template, selectedDestination.value)
+  if (pairing) return pairing
   if (objective === OBJECTIVE_LEAD && advertisersWithoutPixel.value.length > 0) {
     return PAIRING_REASON.noPixel(advertisersWithoutPixel.value.map(advertiserDisplayName))
   }
@@ -1010,10 +1013,7 @@ function agtBlockReason(template: AdGroupTemplate): string | null {
 
 /** why an ad template card cannot be picked right now (`null` = it can) */
 function adtBlockReason(template: AdTemplate): string | null {
-  const objective = selectedObjective.value
-  if (objective === null) return null
-  if (destinationFor(objective) === destinationOfTemplate(template)) return null
-  return objective === OBJECTIVE_LEAD ? PAIRING_REASON.adtNeedsUrl : PAIRING_REASON.adtNeedsInstantPage
+  return adtPairingReason(template, adGroupTemplate.value)
 }
 
 // a pick that became blocked (the selection or the other side changed) is dropped, like the currency rule above
@@ -1036,6 +1036,8 @@ function clearAdTemplate() {
 
 /** step 2's second line of an ad template card: the instant page text, or the pixel-link text for `url` */
 function adtDestinationCell(template: AdTemplate): string {
+  // FEAT-108 — a Sales Website template shows its own URL
+  if (destinationOfTemplate(template) === DESTINATION_WEBSITE_URL) return websiteUrlOfConfig(template.config) ?? '—'
   return destinationOfTemplate(template) === DESTINATION_URL ? URL_DESTINATION_TEXT : pageCell(template)
 }
 
@@ -1095,6 +1097,16 @@ const campaignParts = computed(() => {
   const [objective, destination] = campaignLine.value.split(' → ')
   return { objective: objective ?? '', destination: destination ?? '' }
 })
+/**
+ * FEAT-108 — the picked pair is the Sales Website one: the ad group template names the pixel, the ad template the URL.
+ * `null` while the pair is not (or not yet) a Website one.
+ */
+const websitePixelName = computed(() => {
+  const config = adGroupTemplate.value?.config
+  return isWebsitePlacement(config) ? (config?.pixelName?.trim() || null) : null
+})
+const isWebsitePair = computed(() => isWebsitePlacement(adGroupTemplate.value?.config))
+const websiteDestinationUrl = computed(() => (adTemplate.value ? websiteUrlOfConfig(adTemplate.value.config) : null))
 /** the lead line under the campaign: pixel per advertiser · event · locked strategies */
 const leadEventLabel = computed(() =>
   labelOf(agtOptions.value?.optimizationEvent, adGroupTemplate.value?.config?.optimizationEvent)
@@ -2346,6 +2358,14 @@ onUnmounted(() => {
                           <span :title="scheduleCell(template)">{{ scheduleCell(template) }}</span>
                           <span class="text-dimmed"> · </span>
                           <span :title="targetingCell(template)">{{ targetingCell(template) }}</span>
+                          <!-- FEAT-108 — a Sales Website template names the pixel the build picks -->
+                          <template v-if="isWebsitePlacement(template.config) && template.config.pixelName">
+                            <span class="text-dimmed"> · </span>
+                            <span
+                              :title="`pixel ${template.config.pixelName}`"
+                              data-testid="la-agt-pixel-name"
+                            >pixel {{ template.config.pixelName }}</span>
+                          </template>
                         </span>
                       </span>
                       <span class="hidden text-right text-xs text-dimmed tabular-nums sm:block">
@@ -2582,7 +2602,10 @@ onUnmounted(() => {
                         <span v-else class="truncate text-xs text-muted">
                           <span :title="postCell(template)">{{ postCell(template) }}</span>
                           <span class="text-dimmed"> · </span>
-                          <span :title="adtDestinationCell(template)">{{ adtDestinationCell(template) }}</span>
+                          <span
+                            :title="adtDestinationCell(template)"
+                            :data-testid="destinationOfTemplate(template) === DESTINATION_WEBSITE_URL ? 'la-adt-destination-url' : undefined"
+                          >{{ adtDestinationCell(template) }}</span>
                           <span class="text-dimmed"> · </span>
                           <span :title="ctaCell(template)">{{ ctaCell(template) }}</span>
                         </span>
@@ -2733,6 +2756,21 @@ onUnmounted(() => {
                     <dd class="text-highlighted">
                       {{ adGroupTemplate ? scheduleCell(adGroupTemplate) : '—' }}
                     </dd>
+                    <!-- FEAT-108 — Sales Website: the pixel the build picks by its name, and the URL of the ad template -->
+                    <template v-if="isWebsitePair">
+                      <dt class="text-muted">
+                        Pixel
+                      </dt>
+                      <dd class="text-highlighted" data-testid="la-review-pixel-name">
+                        {{ websitePixelName ?? '—' }}
+                      </dd>
+                      <dt class="text-muted">
+                        Destination URL
+                      </dt>
+                      <dd class="min-w-0 break-all text-highlighted" data-testid="la-review-destination-url">
+                        {{ websiteDestinationUrl ?? '—' }}
+                      </dd>
+                    </template>
                     <!-- FEAT-104 — Lead generation: the pixel is per advertiser (see Targets), the event from the template -->
                     <template v-if="isLeadPair">
                       <dt class="text-muted">
@@ -2927,6 +2965,13 @@ onUnmounted(() => {
                   <span data-testid="la-campaign-objective">{{ campaignParts.objective }}</span>
                   <span class="text-dimmed"> → </span>
                   <span data-testid="la-campaign-destination">{{ campaignParts.destination }}</span>
+                </span>
+                <!-- FEAT-108 — Sales Website: pixel by name · destination URL -->
+                <span v-if="isWebsitePair" class="min-w-0 break-all text-muted" data-testid="la-campaign-website-sub">
+                  pixel <span data-testid="la-campaign-pixel-name">{{ websitePixelName ?? '—' }}</span>
+                  <template v-if="websiteDestinationUrl">
+                    · <span data-testid="la-campaign-destination-url">{{ websiteDestinationUrl }}</span>
+                  </template>
                 </span>
                 <span v-if="isLeadPair" class="text-muted" data-testid="la-campaign-lead-sub">
                   pixel ตาม advertiser · {{ leadEventLabel }}

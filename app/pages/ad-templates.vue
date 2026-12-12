@@ -97,9 +97,11 @@ import { instantPageOf } from '#shared/types/ad-templates'
 import {
   DESTINATION_BADGE,
   DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
   URL_DESTINATION_TEXT,
   destinationBadgeColor,
-  destinationOfTemplate
+  destinationOfTemplate,
+  websiteUrlOfConfig
 } from '~/utils/objective'
 
 useSeoMeta({ title: 'Ad templates' })
@@ -391,6 +393,8 @@ function timeAgo(iso: string): string {
 function destinationCell(template: AdTemplate): string {
   // FEAT-104 — a Website URL template links to the site of the pixel chosen per advertiser at launch
   if (destinationOfTemplate(template) === DESTINATION_URL) return URL_DESTINATION_TEXT
+  // FEAT-108 — a Sales Website template shows its own URL
+  if (destinationOfTemplate(template) === DESTINATION_WEBSITE_URL) return websiteUrlOfConfig(template.config) ?? '—'
   const page = instantPageOf(template.config?.destination)?.page
   if (page?.selection === 'create') return 'New instant page'
   return page?.selection === 'named' ? page.name : 'First in library'
@@ -891,7 +895,12 @@ function onDeleted() {
                     >
                       {{ DESTINATION_BADGE[destinationOfTemplate(template)] }}
                     </UBadge>
-                    <span class="line-clamp-2 max-w-48" :title="destinationCell(template)" data-testid="adt-destination">{{ destinationCell(template) }}</span>
+                    <span
+                      class="line-clamp-2 max-w-48"
+                      :class="destinationOfTemplate(template) === DESTINATION_WEBSITE_URL ? 'break-all' : undefined"
+                      :title="destinationCell(template)"
+                      data-testid="adt-destination"
+                    >{{ destinationCell(template) }}</span>
                   </div>
                 </td>
                 <td class="border-b border-default px-3 py-2">
