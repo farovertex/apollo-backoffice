@@ -190,7 +190,13 @@
  * - the required URL field `adt-form-destination-url` (`config.destination.url`: http(s), ≤ `limits.urlMaxLength`);
  * - the Instant Page fields, the ad-text section, the Add-On section and the product-details section are not
  *   rendered; one note says so (`adt-website-adtexts-note`, `adt-website-addon-note`); the body carries
- *   `destination { mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null` and **no** `productDetails`;
+ *   `destination { mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null`;
+ * - product details (api-contract v1.4 · owner decision W20): the section `adt-sec-product-details` is shown for
+ *   `websiteUrl` exactly as for `url` (`isProductDetails` = `isUrl || isWebsiteUrl`: same component, test ids,
+ *   limits, client rules and body key `productDetails { clearSuggested, items }`); a template stored without the
+ *   key (created before v1.4) opens with the default `{ clearSuggested: false, items: [] }`. Switching to Instant
+ *   Page does not send the key (the state keeps it, so switching back restores it); between `url` and `websiteUrl`
+ *   the block is kept;
  * - the Lead-only places (`adt-url-pixel-note`, the CTA pruning of `url`) do not apply: the CTA list stays the full one;
  * - the API's 400 at `config.destination.url` lands on the URL field (it is a field of its own, so `ISSUE_FOLD`'s
  *   `config.destination` → `config.destination.mode` does not catch it).
@@ -248,7 +254,14 @@ import type {
   VerifyPostInfoResponse
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
-import { DESTINATION_URL, DESTINATION_WEBSITE_URL, destinationOfConfig } from '~/utils/objective'
+import {
+  DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
+  destinationOfConfig,
+  isProductDetailsMode,
+  productDetailsForBody,
+  storedProductDetails
+} from '~/utils/objective'
 
 const props = withDefaults(defineProps<{
   /** null = create, a row = edit */
@@ -1410,7 +1423,7 @@ function resetToDefaults() {
   next.identity.post.code = storedSparkCode(sourceRow.value?.config)
   next.utm = utmStateFrom(sourceRow.value?.config?.utm)
   const stored = sourceRow.value?.config
-  next.productDetails = destinationOfConfig(stored) === DESTINATION_URL
+  next.productDetails = isProductDetailsMode(destinationOfConfig(stored))
     ? {
         clearSuggested: stored?.productDetails?.clearSuggested === true,
         items: [...(stored?.productDetails?.items ?? [])]
@@ -1461,6 +1474,8 @@ const limits = computed<Required<AdTemplateLimits>>(() => ({
 const isUrl = computed(() => state.config.destination.mode === DESTINATION_URL)
 /** FEAT-108 — the Sales Website destination; deliberately **not** part of `isUrl` (that flag is the Lead behaviour) */
 const isWebsiteUrl = computed(() => state.config.destination.mode === DESTINATION_WEBSITE_URL)
+/** W20 / api-contract v1.4 — the product-details block belongs to both URL modes (Lead `url`, Sales `websiteUrl`) */
+const isProductDetails = computed(() => isProductDetailsMode(state.config.destination.mode))
 
 /** the API's own sentences (api-contract §2.1 `URL_DESTINATION_MESSAGES`, `PRODUCT_DETAILS_MESSAGES`) */
 const URL_MESSAGES = {
@@ -1481,7 +1496,7 @@ const WEBSITE_TEXT = {
   urlPlaceholder: 'https://shop.example.com/landing',
   adTextsNote: 'ข้อความโฆษณา — ซ่อนเมื่อปลายทางเป็นเว็บไซต์ (ยอดขาย): โฆษณาใช้ข้อความของโพสต์',
   adTextsCleared: (n: number) => `ข้อความโฆษณา ${n} ข้อความของ template นี้จะถูกล้างเมื่อบันทึก`,
-  addOnNote: 'Add-On เชิงโต้ตอบและรายละเอียดสินค้า — ซ่อนเมื่อปลายทางเป็นเว็บไซต์ (ยอดขาย)',
+  addOnNote: 'Add-On เชิงโต้ตอบ — ซ่อนเมื่อปลายทางเป็นเว็บไซต์ (ยอดขาย)',
   addOnCleared: 'template นี้ตั้งบัตรดิสเพลย์ไว้ — จะถูกเอาออกเมื่อบันทึก',
   modeHelp: 'ใช้กับ ad group แบบ Sales ที่เลือกตำแหน่ง "เว็บไซต์"'
 } as const
@@ -1846,8 +1861,8 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       ctx.addIssue({ code: 'custom', path: ['config', 'addOn'], message: URL_MESSAGES.addOn })
     }
 
-    // FEAT-104 — product details (url only): ≤ max items, each trimmed 1..max characters, no duplicates
-    if (url) {
+    // FEAT-104 / W20 — product details (url and websiteUrl): ≤ max items, each trimmed 1..max characters, no duplicates
+    if (url || website) {
       const items = data.config.productDetails.items
       const itemsPath = ['config', 'productDetails', 'items']
       if (items.length > max.productDetailsMaxItems) {
@@ -1974,12 +1989,10 @@ function configFromState(): AdConfigRequest {
   // is exactly what it was (no `productDetails` key). `addOn` follows the switch in both variants — for `url` the
   // client refuses a non-null one before it is sent, and the API's 400 lands in `adt-addon-url-conflict`.
   const url = c.destination.mode === DESTINATION_URL
-  // FEAT-108 — Sales Website: `{ mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null`, no `productDetails`
+  // FEAT-108 — Sales Website: `{ mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null`; W20 (v1.4): `productDetails`
+  // travels like on `url`
   const website = c.destination.mode === DESTINATION_WEBSITE_URL
-  const productDetails: AdProductDetails = {
-    clearSuggested: c.productDetails.clearSuggested,
-    items: c.productDetails.items.map(item => item.trim())
-  }
+  const productDetails = productDetailsForBody(c.destination.mode, c.productDetails)
 
   return {
     adNamePrefix: prefix === '' ? null : prefix,
@@ -2002,7 +2015,7 @@ function configFromState(): AdConfigRequest {
     utm,
     addOn: website ? null : addOn,
     adTexts: url || website ? [] : adTexts,
-    ...(url ? { productDetails } : {})
+    ...(productDetails ? { productDetails } : {})
   }
 }
 
@@ -2072,10 +2085,9 @@ function diffBaseFrom(original: AdTemplate): Partial<AdConfigRequest> {
             : page
         }
       : config.destination,
-    // FEAT-104 — a stored `url` row without the block reads as the API's default (what the form builds then)
-    productDetails: destinationOfConfig(config) === DESTINATION_URL
-      ? (config.productDetails ?? { clearSuggested: false, items: [] })
-      : config.productDetails,
+    // FEAT-104 / W20 — a stored `url` or `websiteUrl` row without the block reads as the API's default (what the
+    // form builds then); an Instant Page row has none
+    productDetails: storedProductDetails(config),
     utm: utmBodyOf(config.utm),
     addOn: config.addOn ?? null,
     // FEAT-061 — a **missing** `adTexts` counts as `[]` (what `configFromState()` builds while the input is
@@ -3715,7 +3727,7 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
           and the admin's own list (add / remove one at a time, counter, limits from `options.limits`)
         -->
         <section
-          v-if="isUrl"
+          v-if="isProductDetails"
           class="grid gap-4 border-t border-default pt-4 xl:grid-cols-2"
           data-testid="adt-sec-product-details"
         >

@@ -93,8 +93,9 @@ const destinationPage = computed(() => instantPageOf(props.template?.config?.des
  */
 const isUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_URL)
 /**
- * FEAT-108 — the Sales Website mode (`websiteUrl`): no instant page, no ad texts, no add-on, no product details; the
- * ad keeps the post's own text and links to the URL stored in the template. Its own flag — `isUrl` stays the Lead one.
+ * FEAT-108 — the Sales Website mode (`websiteUrl`): no instant page, no ad texts, no add-on; the ad keeps the post's
+ * own text and links to the URL stored in the template. Since api-contract v1.4 (W20) it carries product details like
+ * the Lead mode does. Its own flag — `isUrl` stays the Lead one.
  */
 const isWebsiteUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_WEBSITE_URL)
 const websiteUrl = computed(() => websiteUrlOfConfig(props.template?.config))
@@ -319,6 +320,13 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           </dt>
           <dd class="min-w-0 break-all text-highlighted" :title="websiteUrl ?? undefined" :data-testid="`${testid}-destination-url`">
             {{ websiteUrl ?? '—' }}
+          </dd>
+          <!-- v1.4 (W20): the same row, same test id as Lead; a stored row without the key reads as the default -->
+          <dt class="text-muted">
+            รายละเอียดสินค้า
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-product-details`">
+            {{ URL_TEXT.productDetails(productDetails?.items?.length ?? 0, productDetails?.clearSuggested === true) }}
           </dd>
         </template>
 

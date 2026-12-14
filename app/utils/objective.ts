@@ -6,7 +6,7 @@
  * here are page chrome (badges, reasons, the campaign line that used to be the hard-coded "Sales cashback").
  */
 import type { AdGroupConfig, AdGroupObjective, AdGroupTemplate } from '#shared/types/ad-group-templates'
-import type { AdConfig, AdDestinationMode, AdTemplate } from '#shared/types/ad-templates'
+import type { AdConfig, AdDestinationMode, AdProductDetails, AdTemplate } from '#shared/types/ad-templates'
 import type { CampaignPreset, LaunchPixel } from '#shared/types/campaign-orders'
 
 export const OBJECTIVE_SALES = 'sales'
@@ -51,6 +51,41 @@ export function websiteUrlOfConfig(config: Partial<AdConfig> | null | undefined)
 /** FEAT-108 — is this ad group config a Sales ad group with the Website placement (the one that needs a `websiteUrl` ad template)? */
 export function isWebsitePlacement(config: Partial<AdGroupConfig> | null | undefined): boolean {
   return objectiveOfConfig(config) === OBJECTIVE_SALES && config?.placement === PLACEMENT_WEBSITE
+}
+
+/**
+ * FEAT-108 api-contract v1.4 (owner decision W20) — the modes that carry `config.productDetails`: the Lead `url` and,
+ * since v1.4, the Sales `websiteUrl`. Instant Page never does (the API refuses the key there).
+ */
+export function isProductDetailsMode(mode: string | null | undefined): boolean {
+  return mode === DESTINATION_URL || mode === DESTINATION_WEBSITE_URL
+}
+
+/** the API's default block: nothing cleared, no items = the block on the ad page is not touched */
+export function defaultProductDetails(): AdProductDetails {
+  return { clearSuggested: false, items: [] }
+}
+
+/**
+ * What the form sends under `config.productDetails` for the selected mode: the block (items trimmed) on `url` and
+ * `websiteUrl`, `undefined` on Instant Page (the key is then not in the body at all).
+ */
+export function productDetailsForBody(
+  mode: string | null | undefined,
+  block: AdProductDetails
+): AdProductDetails | undefined {
+  if (!isProductDetailsMode(mode)) return undefined
+  return { clearSuggested: block.clearSuggested, items: block.items.map(item => item.trim()) }
+}
+
+/**
+ * The stored `productDetails` as the form would send it back (the PATCH diff base): a stored `url` / `websiteUrl`
+ * row without the key reads as the default (a Lead row before FEAT-104, a website row before v1.4); an Instant Page
+ * row has none.
+ */
+export function storedProductDetails(config: Partial<AdConfig> | null | undefined): AdProductDetails | undefined {
+  if (!isProductDetailsMode(config?.destination?.mode)) return config?.productDetails
+  return config?.productDetails ?? defaultProductDetails()
 }
 
 export function destinationOfTemplate(template: Pick<AdTemplate, 'config'> | null | undefined): AdDestinationMode {

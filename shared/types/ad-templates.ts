@@ -171,7 +171,7 @@ export interface AdDestinationWebsiteUrl {
 export type AdDestination = AdDestinationInstantPage | AdDestinationUrl | AdDestinationWebsiteUrl
 
 /**
- * FEAT-104 (api-contract v1 §2.1) — `config.productDetails`, **url only** (forbidden with `instantPage`):
+ * FEAT-104 (api-contract v1 §2.1) — `config.productDetails`, **`url` and (v1.4, W20) `websiteUrl`** (forbidden with `instantPage`):
  * `clearSuggested` = the worker clears the texts TikTok fills in after the URL; `items` = the texts the admin
  * adds (≤ `limits.productDetailsMaxItems`, each trimmed 1..`limits.productDetailMaxLength`, unique).
  */
@@ -281,7 +281,10 @@ export interface AdConfig {
    * every reader treats absence the same as `[]`, and `[]` means the worker never touches the control.
    */
   adTexts?: string[]
-  /** FEAT-104 — Website URL templates only (10th key, after `adTexts`); absent on an Instant Page template */
+  /**
+   * FEAT-104 — `url` templates; FEAT-108 v1.4 — `websiteUrl` too (10th key, after `adTexts`); absent on an Instant Page
+   * template and on a `websiteUrl` row saved before v1.4 (read as the default `{ clearSuggested: false, items: [] }`)
+   */
   productDetails?: AdProductDetails
 }
 

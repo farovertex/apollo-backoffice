@@ -4,8 +4,12 @@ import {
   adtPairingReason,
   agtPairingReason,
   destinationForTemplate,
+  defaultProductDetails,
   destinationOfConfig,
+  isProductDetailsMode,
   isWebsitePlacement,
+  productDetailsForBody,
+  storedProductDetails,
   websiteUrlOfConfig
 } from '../../app/utils/objective'
 
@@ -103,5 +107,60 @@ describe('adtPairingReason — an ad template card next to the picked ad group t
     // a Lead ad group says "url", a Sales instant page one says "instant page" — the new mode is neither
     expect(adtPairingReason(adtWebsite, lead)).toBe(PAIRING_REASON.adtNeedsUrl)
     expect(adtPairingReason(adtWebsite, salesInstant)).toBe(PAIRING_REASON.adtNeedsInstantPage)
+  })
+})
+
+// FEAT-108 api-contract v1.4 (owner decision W20) — product details on the website path "like Lead"
+
+describe('product details per destination mode (v1.4)', () => {
+  const block = { clearSuggested: true, items: ['  สินค้าลดราคา  ', 'ส่งฟรี'] }
+
+  it('url and websiteUrl carry the block, instantPage does not', () => {
+    expect(isProductDetailsMode('url')).toBe(true)
+    expect(isProductDetailsMode('websiteUrl')).toBe(true)
+    expect(isProductDetailsMode('instantPage')).toBe(false)
+    expect(isProductDetailsMode('')).toBe(false)
+    expect(isProductDetailsMode(undefined)).toBe(false)
+  })
+
+  it('the body carries the same trimmed block for url and websiteUrl', () => {
+    const expected = { clearSuggested: true, items: ['สินค้าลดราคา', 'ส่งฟรี'] }
+    expect(productDetailsForBody('url', block)).toEqual(expected)
+    expect(productDetailsForBody('websiteUrl', block)).toEqual(expected)
+  })
+
+  it('the body has no key for instantPage (switching to it drops the block)', () => {
+    expect(productDetailsForBody('instantPage', block)).toBeUndefined()
+  })
+
+  it('the default block is sent as it is: clearSuggested false, no items', () => {
+    expect(productDetailsForBody('websiteUrl', defaultProductDetails())).toEqual({ clearSuggested: false, items: [] })
+  })
+
+  it('does not alias or mutate the form state', () => {
+    const out = productDetailsForBody('websiteUrl', block)!
+    expect(out.items).not.toBe(block.items)
+    expect(block.items[0]).toBe('  สินค้าลดราคา  ')
+  })
+
+  it('a stored websiteUrl row without the key reads as the default (no PATCH diff for an unrelated save)', () => {
+    expect(storedProductDetails({ destination: { mode: 'websiteUrl', url: 'https://a.example' } } as never))
+      .toEqual({ clearSuggested: false, items: [] })
+    expect(storedProductDetails({ destination: { mode: 'url' } } as never)).toEqual({ clearSuggested: false, items: [] })
+  })
+
+  it('a stored websiteUrl row with the key reads back as stored', () => {
+    const config = { destination: { mode: 'websiteUrl', url: 'https://a.example' }, productDetails: block } as never
+    expect(storedProductDetails(config)).toEqual(block)
+  })
+
+  it('an instantPage row has none (switching to websiteUrl then sends the default)', () => {
+    expect(storedProductDetails({ destination: { mode: 'instantPage', page: {} } } as never)).toBeUndefined()
+    expect(storedProductDetails(undefined)).toBeUndefined()
+  })
+
+  it('url -> websiteUrl keeps the block: the body equals the stored one, so the diff sends nothing', () => {
+    const stored = storedProductDetails({ destination: { mode: 'url' }, productDetails: block } as never)
+    expect(productDetailsForBody('websiteUrl', stored!)).toEqual(productDetailsForBody('url', stored!))
   })
 })
