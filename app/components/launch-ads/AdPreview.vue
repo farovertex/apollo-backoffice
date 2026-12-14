@@ -26,7 +26,20 @@ import type {
   OptionItem
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
-import { DESTINATION_URL, DESTINATION_WEBSITE_URL, destinationOfTemplate, websiteUrlOfConfig } from '~/utils/objective'
+import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
+  DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
+  destinationOfTemplate,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  optimizationLabel,
+  optimizationsOn,
+  websiteUrlOfConfig
+} from '~/utils/objective'
 import { adAddOnSummaryText, readAdAddOn } from '~/utils/ad-add-on'
 import { ctaValuesFrom } from '~/utils/ad-cta'
 import { hasButtonImage } from '~/utils/ad-cta-image'
@@ -100,6 +113,17 @@ const isUrl = computed(() => destinationOfTemplate(props.template) === DESTINATI
 const isWebsiteUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_WEBSITE_URL)
 const websiteUrl = computed(() => websiteUrlOfConfig(props.template?.config))
 const productDetails = computed(() => props.template?.config?.productDetails ?? null)
+/** FEAT-108 v1.5 (W22) — the items that are ON, by label ("–" when none); a row without the keys reads as none */
+const creativeOptimizationsOn = computed(() => optimizationsOn(
+  CREATIVE_OPTIMIZATION_KEYS,
+  normalizeCreativeOptimizations(props.template?.config?.creativeOptimizations),
+  key => optimizationLabel(props.options?.creativeOptimizations, key, CREATIVE_OPTIMIZATION_FALLBACK_LABELS)
+))
+const addOnOptimizationsOn = computed(() => optimizationsOn(
+  ADD_ON_OPTIMIZATION_KEYS,
+  normalizeAddOnOptimizations(props.template?.config?.addOnOptimizations),
+  key => optimizationLabel(props.options?.addOnOptimizations, key, ADD_ON_OPTIMIZATION_FALLBACK_LABELS)
+))
 const URL_TEXT = {
   texts: 'ใช้ข้อความของโพสต์ (ไม่มีข้อความโฆษณาใน template)',
   site: 'ลิงก์ของ pixel ต่อบัญชี (ดู Targets)',
@@ -327,6 +351,19 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           </dt>
           <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-product-details`">
             {{ URL_TEXT.productDetails(productDetails?.items?.length ?? 0, productDetails?.clearSuggested === true) }}
+          </dd>
+          <!-- v1.5 (W22): which optimisations the system turns on ("–" = none, all off) -->
+          <dt class="text-muted">
+            การปรับแต่งชิ้นงาน
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-creative-optimizations`">
+            {{ creativeOptimizationsOn.length ? creativeOptimizationsOn.join(' · ') : '–' }}
+          </dd>
+          <dt class="text-muted">
+            การปรับแต่งบริการเสริม
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-addon-optimizations`">
+            {{ addOnOptimizationsOn.length ? addOnOptimizationsOn.join(' · ') : '–' }}
           </dd>
         </template>
 

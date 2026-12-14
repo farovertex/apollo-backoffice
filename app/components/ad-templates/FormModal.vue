@@ -244,6 +244,8 @@ import type {
   AdTemplateOptions,
   AdTemplatePostInfo,
   AdTemplatePostInfoSummary,
+  AdAddOnOptimizations,
+  AdCreativeOptimizations,
   AdProductDetails,
   CreateAdTemplateBody,
   OptionItem,
@@ -255,11 +257,24 @@ import type {
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
 import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
   DESTINATION_URL,
   DESTINATION_WEBSITE_URL,
+  addOnOptimizationsForBody,
+  creativeOptimizationsForBody,
+  defaultAddOnOptimizations,
+  defaultCreativeOptimizations,
   destinationOfConfig,
   isProductDetailsMode,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  optimizationLabel,
   productDetailsForBody,
+  storedAddOnOptimizations,
+  storedCreativeOptimizations,
   storedProductDetails
 } from '~/utils/objective'
 
@@ -398,6 +413,9 @@ interface ConfigState {
   addOn: AddOnState
   /** FEAT-104 — Website URL only (sent only while `destination.mode === 'url'`) */
   productDetails: AdProductDetails
+  /** FEAT-108 v1.5 (W22) — Sales Website only (sent only while `destination.mode === 'websiteUrl'`); default all unticked */
+  creativeOptimizations: AdCreativeOptimizations
+  addOnOptimizations: AdAddOnOptimizations
 }
 
 interface UtmState {
@@ -567,7 +585,10 @@ function configStateFrom(
     productDetails: {
       clearSuggested: config?.productDetails?.clearSuggested === true,
       items: [...(config?.productDetails?.items ?? [])]
-    }
+    },
+    // FEAT-108 v1.5 — a row without the keys (any other mode, or a website row before v1.5) opens all unticked
+    creativeOptimizations: normalizeCreativeOptimizations(config?.creativeOptimizations),
+    addOnOptimizations: normalizeAddOnOptimizations(config?.addOnOptimizations)
   }
 }
 
@@ -984,6 +1005,13 @@ function pruneCtaForUrl() {
 watch(() => state.config.destination.mode, (mode) => {
   if (mode === DESTINATION_URL) pruneCtaForUrl()
   else ctaRemovedForUrl.value = []
+  // FEAT-108 v1.5 (W22) — switching **to** `websiteUrl` starts from the stored ticks of a stored `websiteUrl` row,
+  // else from the default (all unticked); switching away leaves nothing to carry: the body has no such key then
+  if (mode === DESTINATION_WEBSITE_URL) {
+    const stored = sourceRow.value?.config
+    state.config.creativeOptimizations = storedCreativeOptimizations(stored) ?? defaultCreativeOptimizations()
+    state.config.addOnOptimizations = storedAddOnOptimizations(stored) ?? defaultAddOnOptimizations()
+  }
 })
 
 /**
@@ -1429,6 +1457,9 @@ function resetToDefaults() {
         items: [...(stored?.productDetails?.items ?? [])]
       }
     : { clearSuggested: false, items: [] }
+  // FEAT-108 v1.5 — ours, not a TikTok default: a stored `websiteUrl` row gets its ticks back, anything else all unticked
+  next.creativeOptimizations = storedCreativeOptimizations(stored) ?? defaultCreativeOptimizations()
+  next.addOnOptimizations = storedAddOnOptimizations(stored) ?? defaultAddOnOptimizations()
   if (next.destination.mode === DESTINATION_URL) {
     next.adTexts = []
     next.addOn = addOnStateFrom(null, null)
@@ -1476,6 +1507,23 @@ const isUrl = computed(() => state.config.destination.mode === DESTINATION_URL)
 const isWebsiteUrl = computed(() => state.config.destination.mode === DESTINATION_WEBSITE_URL)
 /** W20 / api-contract v1.4 — the product-details block belongs to both URL modes (Lead `url`, Sales `websiteUrl`) */
 const isProductDetails = computed(() => isProductDetailsMode(state.config.destination.mode))
+
+// ── FEAT-108 api-contract v1.5 (owner decision W22) · optimisation checkboxes of the Sales Website mode ────────────────
+/** page chrome of the two groups; the item labels come from `/ad-templates/options` (fallback: the contract's texts) */
+const OPTIMIZATION_TEXT = {
+  heading: 'การปรับแต่งอัตโนมัติของ TikTok',
+  creativeGroup: 'การปรับแต่งชิ้นงาน',
+  addOnGroup: 'การปรับแต่งบริการเสริม',
+  help: 'ติ๊ก = ระบบเปิดรายการนั้นใน TikTok · ไม่ติ๊ก = ระบบปิดให้'
+} as const
+const creativeOptimizationItems = computed(() => CREATIVE_OPTIMIZATION_KEYS.map(key => ({
+  key,
+  label: optimizationLabel(props.options.creativeOptimizations, key, CREATIVE_OPTIMIZATION_FALLBACK_LABELS)
+})))
+const addOnOptimizationItems = computed(() => ADD_ON_OPTIMIZATION_KEYS.map(key => ({
+  key,
+  label: optimizationLabel(props.options.addOnOptimizations, key, ADD_ON_OPTIMIZATION_FALLBACK_LABELS)
+})))
 
 /** the API's own sentences (api-contract §2.1 `URL_DESTINATION_MESSAGES`, `PRODUCT_DETAILS_MESSAGES`) */
 const URL_MESSAGES = {
@@ -1724,6 +1772,16 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       productDetails: z.object({
         clearSuggested: z.boolean(),
         items: z.array(z.string())
+      }),
+      // FEAT-108 v1.5 — plain booleans, nothing to refuse client-side (a checkbox cannot be invalid)
+      creativeOptimizations: z.object({
+        imageQuality: z.boolean(),
+        resize: z.boolean()
+      }),
+      addOnOptimizations: z.object({
+        productOverlay: z.boolean(),
+        ctaOptimization: z.boolean(),
+        adCard: z.boolean()
       })
     })
   }).superRefine((data, ctx) => {
@@ -1993,6 +2051,9 @@ function configFromState(): AdConfigRequest {
   // travels like on `url`
   const website = c.destination.mode === DESTINATION_WEBSITE_URL
   const productDetails = productDetailsForBody(c.destination.mode, c.productDetails)
+  // FEAT-108 v1.5 (W22) — all members of both objects on `websiteUrl`, no key at all on `url` / `instantPage`
+  const creativeOptimizations = creativeOptimizationsForBody(c.destination.mode, c.creativeOptimizations)
+  const addOnOptimizations = addOnOptimizationsForBody(c.destination.mode, c.addOnOptimizations)
 
   return {
     adNamePrefix: prefix === '' ? null : prefix,
@@ -2015,7 +2076,9 @@ function configFromState(): AdConfigRequest {
     utm,
     addOn: website ? null : addOn,
     adTexts: url || website ? [] : adTexts,
-    ...(productDetails ? { productDetails } : {})
+    ...(productDetails ? { productDetails } : {}),
+    ...(creativeOptimizations ? { creativeOptimizations } : {}),
+    ...(addOnOptimizations ? { addOnOptimizations } : {})
   }
 }
 
@@ -2050,7 +2113,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 /** the 8 top-level `config` keys, in `CONFIG_KEYS` order (FEAT-050 api-contract.md v1 §1 rule 5) */
 const CONFIG_KEYS = [
   'adNamePrefix', 'identity', 'destination', 'allowOnTiktokPlatforms', 'cta', 'tracking', 'utm', 'addOn',
-  'adTexts', 'productDetails'
+  'adTexts', 'productDetails', 'creativeOptimizations', 'addOnOptimizations'
 ] as const satisfies readonly (keyof AdConfig)[]
 
 /**
@@ -2088,6 +2151,10 @@ function diffBaseFrom(original: AdTemplate): Partial<AdConfigRequest> {
     // FEAT-104 / W20 — a stored `url` or `websiteUrl` row without the block reads as the API's default (what the
     // form builds then); an Instant Page row has none
     productDetails: storedProductDetails(config),
+    // FEAT-108 v1.5 — a stored `websiteUrl` row without the keys reads as all `false` (what the form builds then:
+    // a rename-only save sends nothing); every other mode has none
+    creativeOptimizations: storedCreativeOptimizations(config),
+    addOnOptimizations: storedAddOnOptimizations(config),
     utm: utmBodyOf(config.utm),
     addOn: config.addOn ?? null,
     // FEAT-061 — a **missing** `adTexts` counts as `[]` (what `configFromState()` builds while the input is
@@ -2172,7 +2239,9 @@ const FIELD_NAMES: ReadonlySet<string> = new Set([
   'config.utm.prefix', 'config.utm.source', 'config.utm.medium', 'config.utm.campaign',
   'config.addOn.zoomClicks', 'config.addOn.displaySeconds',
   // FEAT-104 — `items.<i>` folds onto the list, `config.productDetails` itself onto the list too (ISSUE_FOLD)
-  'config.productDetails.clearSuggested', 'config.productDetails.items'
+  'config.productDetails.clearSuggested', 'config.productDetails.items',
+  // FEAT-108 v1.5 — the two groups: a 400 at the key or at one member lands under the group (ISSUE_FOLD)
+  'config.creativeOptimizations', 'config.addOnOptimizations'
 ])
 
 /**
@@ -3801,6 +3870,61 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
               </div>
             </div>
           </UFormField>
+        </section>
+
+        <!--
+          FEAT-108 v1.5 (W22) — Sales Website only: which of TikTok's automatic optimisations the system turns ON on the
+          ad page (everything unticked is turned off). Default all unticked; not sent with `url` / `instantPage`.
+        -->
+        <section
+          v-if="isWebsiteUrl"
+          class="space-y-4 border-t border-default pt-4"
+          data-testid="adt-sec-optimizations"
+        >
+          <h3 class="text-sm font-semibold text-highlighted">
+            {{ OPTIMIZATION_TEXT.heading }}
+          </h3>
+          <p class="text-xs text-muted" data-testid="adt-optimizations-help">
+            {{ OPTIMIZATION_TEXT.help }}
+          </p>
+          <div class="grid gap-4 md:grid-cols-2">
+            <UFormField
+              name="config.creativeOptimizations"
+              :error="serverErrors['config.creativeOptimizations']"
+            >
+              <fieldset class="min-w-0 space-y-2" data-testid="adt-optimizations-creative">
+                <legend class="mb-2 text-sm font-medium text-highlighted">
+                  {{ OPTIMIZATION_TEXT.creativeGroup }}
+                </legend>
+                <UCheckbox
+                  v-for="item in creativeOptimizationItems"
+                  :key="item.key"
+                  v-model="state.config.creativeOptimizations[item.key]"
+                  :label="item.label"
+                  :disabled="submitting"
+                  :data-testid="`adt-form-creative-opt-${item.key}`"
+                />
+              </fieldset>
+            </UFormField>
+            <UFormField
+              name="config.addOnOptimizations"
+              :error="serverErrors['config.addOnOptimizations']"
+            >
+              <fieldset class="min-w-0 space-y-2" data-testid="adt-optimizations-addon">
+                <legend class="mb-2 text-sm font-medium text-highlighted">
+                  {{ OPTIMIZATION_TEXT.addOnGroup }}
+                </legend>
+                <UCheckbox
+                  v-for="item in addOnOptimizationItems"
+                  :key="item.key"
+                  v-model="state.config.addOnOptimizations[item.key]"
+                  :label="item.label"
+                  :disabled="submitting"
+                  :data-testid="`adt-form-addon-opt-${item.key}`"
+                />
+              </fieldset>
+            </UFormField>
+          </div>
         </section>
 
         <!-- 8. third-party tracking -->

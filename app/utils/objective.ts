@@ -6,7 +6,14 @@
  * here are page chrome (badges, reasons, the campaign line that used to be the hard-coded "Sales cashback").
  */
 import type { AdGroupConfig, AdGroupObjective, AdGroupTemplate } from '#shared/types/ad-group-templates'
-import type { AdConfig, AdDestinationMode, AdProductDetails, AdTemplate } from '#shared/types/ad-templates'
+import type {
+  AdAddOnOptimizations,
+  AdConfig,
+  AdCreativeOptimizations,
+  AdDestinationMode,
+  AdProductDetails,
+  AdTemplate
+} from '#shared/types/ad-templates'
 import type { CampaignPreset, LaunchPixel } from '#shared/types/campaign-orders'
 
 export const OBJECTIVE_SALES = 'sales'
@@ -86,6 +93,98 @@ export function productDetailsForBody(
 export function storedProductDetails(config: Partial<AdConfig> | null | undefined): AdProductDetails | undefined {
   if (!isProductDetailsMode(config?.destination?.mode)) return config?.productDetails
   return config?.productDetails ?? defaultProductDetails()
+}
+
+// ── FEAT-108 api-contract v1.5 (owner decision W22) — optimisation checkboxes, `websiteUrl` only ─────────────────────
+export const CREATIVE_OPTIMIZATION_KEYS = ['imageQuality', 'resize'] as const
+export const ADD_ON_OPTIMIZATION_KEYS = ['productOverlay', 'ctaOptimization', 'adCard'] as const
+export type CreativeOptimizationKey = typeof CREATIVE_OPTIMIZATION_KEYS[number]
+export type AddOnOptimizationKey = typeof ADD_ON_OPTIMIZATION_KEYS[number]
+
+/** the contract's texts (v1.5 #2) — used while `/ad-templates/options` serves no label for a key */
+export const CREATIVE_OPTIMIZATION_FALLBACK_LABELS: Readonly<Record<CreativeOptimizationKey, string>> = {
+  imageQuality: 'คุณภาพของภาพ',
+  resize: 'ปรับขนาด'
+}
+export const ADD_ON_OPTIMIZATION_FALLBACK_LABELS: Readonly<Record<AddOnOptimizationKey, string>> = {
+  productOverlay: 'ข้อมูลสินค้าแบบซ้อนทับ',
+  ctaOptimization: 'การปรับแต่ง CTA',
+  adCard: 'สร้างการ์ดโฆษณา'
+}
+
+/** only the Sales `websiteUrl` mode carries the two objects (the API answers 400 at the key with `url` / `instantPage`) */
+export function isOptimizationsMode(mode: string | null | undefined): boolean {
+  return mode === DESTINATION_WEBSITE_URL
+}
+
+/** the contract's default: nothing ticked = the system turns every item off in TikTok */
+export function defaultCreativeOptimizations(): AdCreativeOptimizations {
+  return { imageQuality: false, resize: false }
+}
+export function defaultAddOnOptimizations(): AdAddOnOptimizations {
+  return { productOverlay: false, ctaOptimization: false, adCard: false }
+}
+
+/** a stored object as a complete block: a missing object / member (an old row) reads as `false` */
+export function normalizeCreativeOptimizations(value: Partial<AdCreativeOptimizations> | null | undefined): AdCreativeOptimizations {
+  return { imageQuality: value?.imageQuality === true, resize: value?.resize === true }
+}
+export function normalizeAddOnOptimizations(value: Partial<AdAddOnOptimizations> | null | undefined): AdAddOnOptimizations {
+  return {
+    productOverlay: value?.productOverlay === true,
+    ctaOptimization: value?.ctaOptimization === true,
+    adCard: value?.adCard === true
+  }
+}
+
+/** what the form sends under `config.creativeOptimizations`: all members on `websiteUrl`, `undefined` (no key) elsewhere */
+export function creativeOptimizationsForBody(
+  mode: string | null | undefined,
+  block: Partial<AdCreativeOptimizations> | null | undefined
+): AdCreativeOptimizations | undefined {
+  return isOptimizationsMode(mode) ? normalizeCreativeOptimizations(block) : undefined
+}
+export function addOnOptimizationsForBody(
+  mode: string | null | undefined,
+  block: Partial<AdAddOnOptimizations> | null | undefined
+): AdAddOnOptimizations | undefined {
+  return isOptimizationsMode(mode) ? normalizeAddOnOptimizations(block) : undefined
+}
+
+/**
+ * The stored objects as the form would send them back (the PATCH diff base): a stored `websiteUrl` row without
+ * the keys reads as the default (so a rename-only save sends nothing); every other mode has none.
+ */
+export function storedCreativeOptimizations(config: Partial<AdConfig> | null | undefined): AdCreativeOptimizations | undefined {
+  if (!isOptimizationsMode(config?.destination?.mode)) return undefined
+  return normalizeCreativeOptimizations(config?.creativeOptimizations)
+}
+export function storedAddOnOptimizations(config: Partial<AdConfig> | null | undefined): AdAddOnOptimizations | undefined {
+  if (!isOptimizationsMode(config?.destination?.mode)) return undefined
+  return normalizeAddOnOptimizations(config?.addOnOptimizations)
+}
+
+/**
+ * The label of one checkbox: the API's own text from `/ad-templates/options` when it serves a list with that `value`,
+ * else the contract's fallback text.
+ */
+export function optimizationLabel(
+  served: ReadonlyArray<{ value: string, label: string }> | null | undefined,
+  key: string,
+  fallback: Readonly<Record<string, string>>
+): string {
+  const hit = Array.isArray(served) ? served.find(item => item?.value === key) : undefined
+  const text = typeof hit?.label === 'string' ? hit.label.trim() : ''
+  return text !== '' ? text : (fallback[key] ?? key)
+}
+
+/** read-only: the labels of the items that are ON (`[]` = none → the caller prints "–") */
+export function optimizationsOn<K extends string>(
+  keys: readonly K[],
+  block: Partial<Record<K, boolean>> | null | undefined,
+  labelOf: (key: K) => string
+): string[] {
+  return keys.filter(key => block?.[key] === true).map(labelOf)
 }
 
 export function destinationOfTemplate(template: Pick<AdTemplate, 'config'> | null | undefined): AdDestinationMode {

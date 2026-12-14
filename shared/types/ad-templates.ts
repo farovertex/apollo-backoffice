@@ -180,6 +180,23 @@ export interface AdProductDetails {
   items: string[]
 }
 
+/**
+ * FEAT-108 api-contract v1.5 (owner decision W22) — `config.creativeOptimizations`, **`websiteUrl` only** (the API
+ * answers 400 at the key with `url` / `instantPage`): which of the ad page's "การปรับแต่งชิ้นงาน" items the worker turns
+ * ON (ticked) — every other item is turned off. Strict object, both members required when the object is sent.
+ */
+export interface AdCreativeOptimizations {
+  imageQuality: boolean
+  resize: boolean
+}
+
+/** FEAT-108 v1.5 (W22) — `config.addOnOptimizations`, `websiteUrl` only: the "การปรับแต่งบริการเสริม" items */
+export interface AdAddOnOptimizations {
+  productOverlay: boolean
+  ctaOptimization: boolean
+  adCard: boolean
+}
+
 /** narrows `config.destination` to its Instant Page variant (null for `url` / a malformed row) */
 export function instantPageOf(destination: AdDestination | null | undefined): AdDestinationInstantPage | null {
   return destination && destination.mode !== 'url' && destination.mode !== 'websiteUrl' && 'page' in destination ? destination : null
@@ -286,6 +303,12 @@ export interface AdConfig {
    * template and on a `websiteUrl` row saved before v1.4 (read as the default `{ clearSuggested: false, items: [] }`)
    */
   productDetails?: AdProductDetails
+  /**
+   * FEAT-108 v1.5 (W22) — `websiteUrl` only (11th / 12th key); absent on `url` / `instantPage` templates and on a
+   * `websiteUrl` row saved before v1.5 (read as all `false`)
+   */
+  creativeOptimizations?: AdCreativeOptimizations
+  addOnOptimizations?: AdAddOnOptimizations
 }
 
 /**
@@ -570,6 +593,13 @@ export interface AdTemplateOptions {
    * hides `donateNow` itself.
    */
   urlCtaValues?: string[]
+  /**
+   * FEAT-108 api-contract v1.5 #2 (W22) — the labels of the optimisation checkboxes, one `{ value, label }` list per
+   * group (`value` = the key of the config object). **Shape assumed** (the API's `/options` block was not served when
+   * the BO was written): an absent / malformed list falls back to the contract's texts, item by item.
+   */
+  creativeOptimizations?: OptionItem[]
+  addOnOptimizations?: OptionItem[]
 }
 
 /**

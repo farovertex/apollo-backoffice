@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
   PAIRING_REASON,
+  addOnOptimizationsForBody,
+  creativeOptimizationsForBody,
+  defaultAddOnOptimizations,
+  defaultCreativeOptimizations,
+  isOptimizationsMode,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  optimizationLabel,
+  optimizationsOn,
+  storedAddOnOptimizations,
+  storedCreativeOptimizations,
   adtPairingReason,
   agtPairingReason,
   destinationForTemplate,
@@ -162,5 +177,96 @@ describe('product details per destination mode (v1.4)', () => {
   it('url -> websiteUrl keeps the block: the body equals the stored one, so the diff sends nothing', () => {
     const stored = storedProductDetails({ destination: { mode: 'url' }, productDetails: block } as never)
     expect(productDetailsForBody('websiteUrl', stored!)).toEqual(productDetailsForBody('url', stored!))
+  })
+})
+
+// FEAT-108 api-contract v1.5 (owner decision W22) — optimisation checkboxes, `websiteUrl` only
+
+describe('optimisation checkboxes per destination mode (v1.5)', () => {
+  const creative = { imageQuality: true, resize: false }
+  const addOn = { productOverlay: false, ctaOptimization: true, adCard: true }
+
+  it('only websiteUrl carries the two objects', () => {
+    expect(isOptimizationsMode('websiteUrl')).toBe(true)
+    expect(isOptimizationsMode('url')).toBe(false)
+    expect(isOptimizationsMode('instantPage')).toBe(false)
+    expect(isOptimizationsMode('')).toBe(false)
+    expect(isOptimizationsMode(undefined)).toBe(false)
+  })
+
+  it('the default is all five unticked', () => {
+    expect(defaultCreativeOptimizations()).toEqual({ imageQuality: false, resize: false })
+    expect(defaultAddOnOptimizations()).toEqual({ productOverlay: false, ctaOptimization: false, adCard: false })
+  })
+
+  it('websiteUrl sends both objects with every member', () => {
+    expect(creativeOptimizationsForBody('websiteUrl', creative)).toEqual(creative)
+    expect(addOnOptimizationsForBody('websiteUrl', addOn)).toEqual(addOn)
+    expect(creativeOptimizationsForBody('websiteUrl', defaultCreativeOptimizations())).toEqual({ imageQuality: false, resize: false })
+    expect(Object.keys(addOnOptimizationsForBody('websiteUrl', defaultAddOnOptimizations())!)).toEqual([...ADD_ON_OPTIMIZATION_KEYS])
+  })
+
+  it('url and instantPage send no key at all (switching away drops them)', () => {
+    for (const mode of ['url', 'instantPage', '', undefined]) {
+      expect(creativeOptimizationsForBody(mode, creative)).toBeUndefined()
+      expect(addOnOptimizationsForBody(mode, addOn)).toBeUndefined()
+    }
+  })
+
+  it('a partial / missing stored object is completed with false, never with undefined', () => {
+    expect(normalizeCreativeOptimizations(undefined)).toEqual({ imageQuality: false, resize: false })
+    expect(normalizeCreativeOptimizations({ resize: true })).toEqual({ imageQuality: false, resize: true })
+    expect(normalizeAddOnOptimizations({ adCard: true })).toEqual({ productOverlay: false, ctaOptimization: false, adCard: true })
+  })
+
+  it('does not alias the stored object', () => {
+    const out = creativeOptimizationsForBody('websiteUrl', creative)!
+    expect(out).not.toBe(creative)
+  })
+
+  it('an old websiteUrl row without the keys reads as all false (a rename-only save sends nothing)', () => {
+    const old = { destination: { mode: 'websiteUrl', url: 'https://a.example' } } as never
+    expect(storedCreativeOptimizations(old)).toEqual(defaultCreativeOptimizations())
+    expect(storedAddOnOptimizations(old)).toEqual(defaultAddOnOptimizations())
+    // the form's own default equals that base, so deepEqual finds no difference
+    expect(creativeOptimizationsForBody('websiteUrl', defaultCreativeOptimizations())).toEqual(storedCreativeOptimizations(old))
+    expect(addOnOptimizationsForBody('websiteUrl', defaultAddOnOptimizations())).toEqual(storedAddOnOptimizations(old))
+  })
+
+  it('a stored websiteUrl row with the keys reads back as stored', () => {
+    const config = { destination: { mode: 'websiteUrl', url: 'https://a.example' }, creativeOptimizations: creative, addOnOptimizations: addOn } as never
+    expect(storedCreativeOptimizations(config)).toEqual(creative)
+    expect(storedAddOnOptimizations(config)).toEqual(addOn)
+  })
+
+  it('url and instantPage rows have no stored value: switching to websiteUrl sends the default', () => {
+    expect(storedCreativeOptimizations({ destination: { mode: 'url' } } as never)).toBeUndefined()
+    expect(storedAddOnOptimizations({ destination: { mode: 'instantPage', page: {} } } as never)).toBeUndefined()
+    expect(storedCreativeOptimizations(undefined)).toBeUndefined()
+    // the body of the new mode (the default) differs from "nothing stored", so the PATCH carries it
+    expect(creativeOptimizationsForBody('websiteUrl', defaultCreativeOptimizations())).not.toEqual(storedCreativeOptimizations({ destination: { mode: 'url' } } as never))
+  })
+
+  it('labels: the served text wins per key, the contract text fills the gaps', () => {
+    const served = [{ value: 'imageQuality', label: ' Image quality ' }, { value: 'other', label: 'x' }]
+    expect(optimizationLabel(served, 'imageQuality', CREATIVE_OPTIMIZATION_FALLBACK_LABELS)).toBe('Image quality')
+    expect(optimizationLabel(served, 'resize', CREATIVE_OPTIMIZATION_FALLBACK_LABELS)).toBe('ปรับขนาด')
+    expect(optimizationLabel(undefined, 'adCard', ADD_ON_OPTIMIZATION_FALLBACK_LABELS)).toBe('สร้างการ์ดโฆษณา')
+    expect(optimizationLabel(null, 'productOverlay', ADD_ON_OPTIMIZATION_FALLBACK_LABELS)).toBe('ข้อมูลสินค้าแบบซ้อนทับ')
+    expect(optimizationLabel('nope' as never, 'ctaOptimization', ADD_ON_OPTIMIZATION_FALLBACK_LABELS)).toBe('การปรับแต่ง CTA')
+    expect(optimizationLabel([{ value: 'resize', label: '  ' }], 'resize', CREATIVE_OPTIMIZATION_FALLBACK_LABELS)).toBe('ปรับขนาด')
+  })
+
+  it('the fallback texts are the five of the contract', () => {
+    expect(CREATIVE_OPTIMIZATION_KEYS.map(k => CREATIVE_OPTIMIZATION_FALLBACK_LABELS[k])).toEqual(['คุณภาพของภาพ', 'ปรับขนาด'])
+    expect(ADD_ON_OPTIMIZATION_KEYS.map(k => ADD_ON_OPTIMIZATION_FALLBACK_LABELS[k]))
+      .toEqual(['ข้อมูลสินค้าแบบซ้อนทับ', 'การปรับแต่ง CTA', 'สร้างการ์ดโฆษณา'])
+  })
+
+  it('read-only list: the labels of the ticked items in order, empty when none', () => {
+    const label = (k: keyof typeof CREATIVE_OPTIMIZATION_FALLBACK_LABELS) => CREATIVE_OPTIMIZATION_FALLBACK_LABELS[k]
+    expect(optimizationsOn(CREATIVE_OPTIMIZATION_KEYS, { imageQuality: true, resize: true }, label)).toEqual(['คุณภาพของภาพ', 'ปรับขนาด'])
+    expect(optimizationsOn(CREATIVE_OPTIMIZATION_KEYS, { imageQuality: false, resize: false }, label)).toEqual([])
+    expect(optimizationsOn(CREATIVE_OPTIMIZATION_KEYS, undefined, label)).toEqual([])
   })
 })

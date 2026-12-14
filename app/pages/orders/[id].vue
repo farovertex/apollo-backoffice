@@ -78,12 +78,19 @@ import type { MediaAssetView } from '#shared/types/media'
 import { adAddOnSummaryText, readAdAddOn } from '~/utils/ad-add-on'
 import { mediaSrc } from '~/utils/media'
 import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
   DESTINATION_WEBSITE_URL,
   OBJECTIVE_LEAD,
   campaignLineOfPreset,
   destinationOfConfig,
   isWebsitePlacement,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
   objectiveOfPreset,
+  optimizationsOn,
   pixelLabel,
   websiteUrlOfConfig
 } from '~/utils/objective'
@@ -161,6 +168,18 @@ const websitePixelName = computed(() => {
   return isWebsitePlacement(config) ? (config?.pixelName?.trim() || null) : null
 })
 const websiteDestinationUrl = computed(() => websiteUrlOfConfig(order.value?.adConfig))
+/** v1.5 (W22) — the optimisations the order's own ad snapshot asked for, by label (the fallback texts: this page loads no `/options`) */
+const isWebsiteAdSnapshot = computed(() => destinationOfConfig(order.value?.adConfig) === DESTINATION_WEBSITE_URL)
+const creativeOptimizationsOn = computed(() => optimizationsOn(
+  CREATIVE_OPTIMIZATION_KEYS,
+  normalizeCreativeOptimizations(order.value?.adConfig?.creativeOptimizations),
+  key => CREATIVE_OPTIMIZATION_FALLBACK_LABELS[key]
+))
+const addOnOptimizationsOn = computed(() => optimizationsOn(
+  ADD_ON_OPTIMIZATION_KEYS,
+  normalizeAddOnOptimizations(order.value?.adConfig?.addOnOptimizations),
+  key => ADD_ON_OPTIMIZATION_FALLBACK_LABELS[key]
+))
 const isWebsiteOrder = computed(() =>
   !!order.value
   && (isWebsitePlacement(order.value.adGroupConfig) || destinationOfConfig(order.value.adConfig) === DESTINATION_WEBSITE_URL)
@@ -933,6 +952,20 @@ const shotContent = { 'data-testid': 'od-shot' } as Record<string, string>
                   <dd class="min-w-0 break-all text-highlighted" data-testid="od-destination-url">
                     {{ websiteDestinationUrl ?? '—' }}
                   </dd>
+                  <template v-if="isWebsiteAdSnapshot">
+                    <dt class="text-muted">
+                      การปรับแต่งชิ้นงาน
+                    </dt>
+                    <dd class="min-w-0 break-words text-highlighted" data-testid="od-creative-optimizations">
+                      {{ creativeOptimizationsOn.length ? creativeOptimizationsOn.join(' · ') : '–' }}
+                    </dd>
+                    <dt class="text-muted">
+                      การปรับแต่งบริการเสริม
+                    </dt>
+                    <dd class="min-w-0 break-words text-highlighted" data-testid="od-addon-optimizations">
+                      {{ addOnOptimizationsOn.length ? addOnOptimizationsOn.join(' · ') : '–' }}
+                    </dd>
+                  </template>
                 </template>
                 <template v-if="sparkPostCode">
                   <dt class="text-muted">
