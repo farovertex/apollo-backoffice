@@ -15,6 +15,8 @@
  * FEAT-090 — GOD-only tab `UTM keys` (`/settings/utm-keys`, one key = one owner) directly after `Prefixes`;
  * an Admin does not see it (`utm-keys-access` sends them back to `Prefixes`). Its table is as wide as the
  * prefixes one, so it shares the wide body.
+ * FEAT-109 — GOD-only tab `Tracking domains` (`/settings/tracking-domains`, `god-only`) directly after `UTM keys`:
+ * the Voluum tracking domains of 4alink links + the Voluum tracking script template; wide body for its table.
  */
 import type { NavigationMenuItem } from '@nuxt/ui'
 
@@ -22,7 +24,8 @@ const { admin } = useAuth()
 const route = useRoute()
 // FEAT-076 — the Prefixes table has 7 columns; it gets a wider column than the form-style tabs
 // FEAT-090 — the UTM-keys table has 9 columns; same wide body as the prefixes table
-const wide = computed(() => route.path.startsWith('/settings/prefixes') || route.path.startsWith('/settings/utm-keys'))
+// FEAT-109 — the tracking-domains table + the template editor use the same wide body
+const wide = computed(() => ['/settings/prefixes', '/settings/utm-keys', '/settings/tracking-domains'].some(p => route.path.startsWith(p)))
 
 const isGod = computed(() => admin.value?.roles?.includes('GOD') === true)
 const isAdmin = computed(() => admin.value?.roles?.includes('Admin') === true)
@@ -54,6 +57,11 @@ const links = computed<NavigationMenuItem[][]>(() => [[...(isGod.value
       label: 'UTM keys',
       icon: 'i-lucide-key-round',
       to: '/settings/utm-keys'
+    }, {
+      // FEAT-109 — Voluum tracking domains + tracking script template (GOD only, `god-only`)
+      label: 'Tracking domains',
+      icon: 'i-lucide-radar',
+      to: '/settings/tracking-domains'
     }]
   : []), ...(isGod.value || isAdmin.value
   ? [{

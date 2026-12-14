@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FouralinkJobView, FouralinkLinkView, FouralinkSnapshot } from '../../shared/types/fouralink'
 import {
-  FOURALINK_CUSTOM_JS_MAX,
+  FOURALINK_CUSTOM_JS_WRITE_MAX,
   FOURALINK_MARKER,
   fouralinkAppendBlock,
   fouralinkCanEditCustomJs,
@@ -84,10 +84,11 @@ describe('normalised text and count (contract §9.1 N(text))', () => {
     expect(fouralinkCustomJsCount('\r\n abc\r\ndef  \n')).toBe(7)
     expect(fouralinkCustomJsCount('')).toBe(0)
   })
-  it('the limit is 100,000 on the normalised text', () => {
-    expect(fouralinkCustomJsOverLimit('x'.repeat(FOURALINK_CUSTOM_JS_MAX))).toBe(false)
-    expect(fouralinkCustomJsOverLimit(`  ${'x'.repeat(FOURALINK_CUSTOM_JS_MAX)}\n\n`)).toBe(false)
-    expect(fouralinkCustomJsOverLimit('x'.repeat(FOURALINK_CUSTOM_JS_MAX + 1))).toBe(true)
+  // FEAT-109 (H11) replaced the 100,000 write limit by 8,192 on the counted length C (fouralink-voluum.test.ts)
+  it('the write limit is 8,192 on the counted length of the normalised text', () => {
+    expect(fouralinkCustomJsOverLimit('x'.repeat(FOURALINK_CUSTOM_JS_WRITE_MAX))).toBe(false)
+    expect(fouralinkCustomJsOverLimit(`  ${'x'.repeat(FOURALINK_CUSTOM_JS_WRITE_MAX)}\n\n`)).toBe(false)
+    expect(fouralinkCustomJsOverLimit('x'.repeat(FOURALINK_CUSTOM_JS_WRITE_MAX + 1))).toBe(true)
   })
 })
 
@@ -122,7 +123,7 @@ describe('dirty check and save block', () => {
   })
   it('save is disabled while submitting, over the limit, or unchanged', () => {
     expect(fouralinkCustomJsSaveBlock('b', 'a', true)).toBe('submitting')
-    expect(fouralinkCustomJsSaveBlock('x'.repeat(FOURALINK_CUSTOM_JS_MAX + 1), 'a', false)).toBe('overLimit')
+    expect(fouralinkCustomJsSaveBlock('x'.repeat(FOURALINK_CUSTOM_JS_WRITE_MAX + 1), 'a', false)).toBe('overLimit')
     expect(fouralinkCustomJsSaveBlock('a ', 'a', false)).toBe('unchanged')
     expect(fouralinkCustomJsSaveBlock('b', 'a', false)).toBeNull()
     expect(fouralinkCustomJsSaveBlock('', 'a', false)).toBeNull() // clearing the field is allowed

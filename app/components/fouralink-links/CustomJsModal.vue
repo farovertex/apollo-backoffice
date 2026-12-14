@@ -16,6 +16,14 @@
  * the other actions: R4 rule, until the row shows the outcome) and the modal closes. Any error keeps the modal open
  * with the typed text: 409 `staleSnapshot` → the spec's sentence; other 409s / 400 / 404 through `fouralinkFailure` with
  * its generic fallback. A 409 or 404 asks the page to re-read the row (`stale`).
+ *
+ * FEAT-109 (spec "UI behaviour → Custom JS editor", AC-30; contract v1 §1 `C`, §4.2, §4.6):
+ *   - the counter is the counted length `C` (normalised length + one per line break) against `customJsMax` of
+ *     `GET /fouralink-links/script` (8,192 when the answer has none); "บันทึก" is disabled above it. A text read from
+ *     4alink that is already longer opens normally and must be shortened;
+ *   - for a link with a tracking domain, while the text lacks `https://<domain>/g/.js`: `fl-cjs-voluum-warning` (no
+ *     insert button — a restore puts the script back once the field has no Voluum part);
+ *   - 400 `customJsTooLong` → its Thai text (`fl-customjs-error[data-reason=customJsTooLong]`); the typed text stays.
  */
 import type { ModalProps } from '@nuxt/ui'
 import type { FouralinkCustomJsBody, FouralinkLinkView, FouralinkScriptResponse } from '#shared/types/fouralink'
@@ -35,11 +43,14 @@ const emit = defineEmits<{
 const open = defineModel<boolean>('open', { default: false })
 
 const T = FOURALINK_CUSTOM_JS_TEXT
+const V = FOURALINK_VOLUUM_TEXT
 const api = useApi()
 
 /** taken once when the modal opens */
 const linkId = ref<string | null>(null)
 const linkName = ref('')
+/** FEAT-109: the link's tracking domain (`null` = a FEAT-107 row: no Voluum warning) */
+const domain = ref<string | null>(null)
 const original = ref('')
 const baseHash = ref<string | null>(null)
 
@@ -56,6 +67,7 @@ watch(open, (isOpen) => {
   const l = props.link
   linkId.value = l?.id ?? null
   linkName.value = l ? fouralinkDisplayUrl(l) : ''
+  domain.value = l?.trackingDomain ?? null
   original.value = l?.snapshot?.customJs ?? ''
   baseHash.value = l?.snapshot?.customJsHash ?? null
   text.value = original.value
@@ -72,16 +84,19 @@ watch(text, () => {
 
 const marker = computed(() => script.value?.marker || FOURALINK_MARKER)
 const hasMarker = computed(() => fouralinkHasMarker(text.value, marker.value))
-const count = computed(() => fouralinkCustomJsCount(text.value))
-const overLimit = computed(() => count.value > FOURALINK_CUSTOM_JS_MAX)
+const max = computed(() => script.value?.customJsMax || FOURALINK_CUSTOM_JS_WRITE_MAX)
+const count = computed(() => fouralinkCustomJsCounted(text.value))
+const overLimit = computed(() => count.value > max.value)
 const dirty = computed(() => fouralinkCustomJsDirty(text.value, original.value))
-const saveBlock = computed(() => fouralinkCustomJsSaveBlock(text.value, original.value, submitting.value))
+const saveBlock = computed(() => fouralinkCustomJsSaveBlock(text.value, original.value, submitting.value, max.value))
+const voluumMissing = computed(() => fouralinkMissingVoluumLoader(text.value, domain.value))
 
 const modalContent = computed(() => ({
   'data-testid': 'fl-customjs-modal',
   'data-link-id': linkId.value ?? '',
   'data-dirty': dirty.value ? 'true' : 'false',
-  'data-has-marker': hasMarker.value ? 'true' : 'false'
+  'data-has-marker': hasMarker.value ? 'true' : 'false',
+  'data-domain': domain.value ?? ''
 }) as ModalProps['content'])
 
 async function loadScript(): Promise<FouralinkScriptResponse> {
@@ -219,6 +234,17 @@ const saveTitle = computed(() => {
           </template>
         </UAlert>
 
+        <UAlert
+          v-if="voluumMissing"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-radar"
+          :title="`${V.editorWarning} ${domain} ${V.editorWarningTail}`"
+          :ui="{ title: 'wrap-anywhere' }"
+          data-testid="fl-cjs-voluum-warning"
+          :data-domain="domain ?? ''"
+        />
+
         <textarea
           v-model="text"
           class="block h-[42dvh] min-h-40 w-full min-w-0 resize-y rounded-md border border-default bg-default p-3 font-mono text-xs leading-5 text-highlighted focus:outline-2 focus:outline-primary"
@@ -237,8 +263,9 @@ const saveTitle = computed(() => {
             :class="overLimit ? 'font-semibold text-error' : 'text-muted'"
             data-testid="fl-customjs-count"
             :data-count="count"
+            :data-max="max"
             :data-over="overLimit ? 'true' : 'false'"
-          >{{ fouralinkNumber(count) }} / {{ fouralinkNumber(FOURALINK_CUSTOM_JS_MAX) }} ตัวอักษร</span>
+          >{{ fouralinkNumber(count) }} / {{ fouralinkNumber(max) }} {{ T.countUnit }}</span>
           <span v-if="overLimit" class="text-error" data-testid="fl-customjs-over-limit">{{ T.overLimit }}</span>
         </div>
 
@@ -248,7 +275,7 @@ const saveTitle = computed(() => {
           variant="subtle"
           icon="i-lucide-circle-x"
           :title="error.message"
-          :description="error.reason === 'staleSnapshot' ? T.keptText : undefined"
+          :description="error.reason === 'staleSnapshot' || error.reason === 'customJsTooLong' ? T.keptText : undefined"
           role="alert"
           data-testid="fl-customjs-error"
           :data-reason="error.reason"

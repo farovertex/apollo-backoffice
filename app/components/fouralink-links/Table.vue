@@ -10,6 +10,15 @@
  *   - `failed`: the Thai error across the middle columns, "ลองใหม่" + "ลบออกจากรายการ";
  *   - `gone`: "ไม่พบใน 4alink แล้ว", "รีเฟรช" + "ลบออกจากรายการ".
  * This component renders and emits; the page makes every request.
+ *
+ * FEAT-109 (spec "UI behaviour → Table", AC-28) — for rows with a tracking domain only (a FEAT-107 row shows none):
+ *   - under the link name the domain (`fl-row-domain-<id>`, every state);
+ *   - under the script badge "Voluum Tracking · วางแล้ว / ถูกลบออก / โดเมนไม่ตรง / ไม่ครบ" (`fl-row-voluum-<id>[data-state]`,
+ *     rows with a snapshot that carries the Voluum state);
+ *   - under the button count "/click n ปุ่ม" (`fl-row-click-<id>[data-count]`), red at 0;
+ *   - "วางสคริปต์กลับ" for a missing ClickButton **or** Voluum `absent` (`fouralinkCanRestore`; never for `otherDomain` /
+ *     `partial` alone); `data-restore` = what it would write;
+ *   - the create badge counts 3 steps when a first button was asked for, and stays while step 3 runs on a `ready` row.
  */
 import type { FouralinkLinkView, FouralinkRowAction } from '#shared/types/fouralink'
 
@@ -52,6 +61,13 @@ function busy(row: FouralinkLinkView, action: FouralinkRowAction): boolean {
 
 function anyBusy(row: FouralinkLinkView): boolean {
   return !!props.requesting[row.id] || fouralinkJobIsOpen(row.job)
+}
+
+const VOLUUM_CLASS: Record<string, string> = {
+  success: 'text-success',
+  warning: 'text-warning',
+  error: 'text-error',
+  neutral: 'text-muted'
 }
 
 const TH = 'border-b border-default px-3 py-2.5 text-left text-xs font-semibold whitespace-nowrap text-muted'
@@ -111,6 +127,13 @@ const TD = 'border-b border-default px-3 py-3 align-top'
               <p class="text-xs whitespace-nowrap text-muted" :data-testid="`fl-row-requested-${row.id}`">
                 ชื่อที่ขอ: {{ row.requestedAlias || 'ให้ 4alink สุ่ม' }}
               </p>
+              <p
+                v-if="row.trackingDomain"
+                class="font-mono text-xs whitespace-nowrap text-muted"
+                :data-testid="`fl-row-domain-${row.id}`"
+              >
+                {{ row.trackingDomain }}
+              </p>
             </template>
             <template v-else>
               <button
@@ -124,6 +147,13 @@ const TD = 'border-b border-default px-3 py-3 align-top'
               <p class="text-xs whitespace-nowrap text-muted">
                 <span v-if="row.linkId" :data-testid="`fl-row-link-id-${row.id}`">id {{ row.linkId }}</span>
                 <span v-if="row.previousAlias" :data-testid="`fl-row-previous-${row.id}`"> · เปลี่ยนชื่อจาก {{ row.previousAlias }}</span>
+              </p>
+              <p
+                v-if="row.trackingDomain"
+                class="font-mono text-xs whitespace-nowrap text-muted"
+                :data-testid="`fl-row-domain-${row.id}`"
+              >
+                {{ row.trackingDomain }}
               </p>
             </template>
           </td>
@@ -150,17 +180,18 @@ const TD = 'border-b border-default px-3 py-3 align-top'
               class="whitespace-nowrap"
               :data-testid="`fl-row-progress-${row.id}`"
               :data-step="fouralinkCreateStep(row)"
+              :data-total="fouralinkCreateStepTotal(row)"
             >
               <UIcon
                 v-if="fouralinkJobIsOpen(row.job)"
                 name="i-lucide-loader-circle"
                 class="size-3.5 animate-spin"
               />
-              {{ fouralinkCreateStepText(fouralinkCreateStep(row)) }}
+              {{ fouralinkCreateStepText(fouralinkCreateStep(row), fouralinkCreateStepTotal(row)) }}
             </UBadge>
-            <!-- queue / login detail only; "กำลังสร้างลิงก์" / "กำลังวางสคริปต์" would repeat the badge -->
+            <!-- queue / login detail only; "กำลังสร้างลิงก์" / "กำลังวางสคริปต์" / "กำลังสร้างปุ่มแรก" would repeat the badge -->
             <p
-              v-if="!['creatingLink', 'placingScript'].includes(row.job?.step ?? '') || row.job?.status !== 'active'"
+              v-if="!['creatingLink', 'placingScript', 'creatingButton'].includes(row.job?.step ?? '') || row.job?.status !== 'active'"
               class="mt-1 text-xs text-muted"
             >
               {{ fouralinkJobProgressText(row.job) }}
@@ -208,6 +239,15 @@ const TD = 'border-b border-default px-3 py-3 align-top'
                 {{ FOURALINK_SCRIPT_TEXT[fouralinkScriptState(row)] }}
               </UBadge>
               <p
+                v-if="fouralinkVoluumState(row)"
+                class="mt-1 text-xs whitespace-nowrap"
+                :class="VOLUUM_CLASS[fouralinkVoluumStateColor(fouralinkVoluumState(row)!)]"
+                :data-testid="`fl-row-voluum-${row.id}`"
+                :data-state="fouralinkVoluumState(row)"
+              >
+                {{ fouralinkVoluumRowText(fouralinkVoluumState(row)!) }}
+              </p>
+              <p
                 v-if="row.lastError && row.state === 'scriptPending'"
                 class="mt-1 max-w-56 text-xs break-words text-error"
                 :data-testid="`fl-row-error-${row.id}`"
@@ -224,8 +264,17 @@ const TD = 'border-b border-default px-3 py-3 align-top'
                 งานล่าสุดไม่สำเร็จ: {{ fouralinkErrorText(row.lastError.code) }}
               </p>
             </td>
-            <td :class="TD" class="tabular-nums" :data-testid="`fl-row-buttons-${row.id}`">
-              {{ row.snapshot ? row.snapshot.buttons.length : '—' }}
+            <td :class="TD" class="tabular-nums">
+              <span :data-testid="`fl-row-buttons-${row.id}`">{{ row.snapshot ? row.snapshot.buttons.length : '—' }}</span>
+              <p
+                v-if="fouralinkClickButtons(row) !== null"
+                class="mt-1 text-xs whitespace-nowrap"
+                :class="fouralinkClickButtons(row) === 0 ? 'font-medium text-error' : 'text-muted'"
+                :data-testid="`fl-row-click-${row.id}`"
+                :data-count="fouralinkClickButtons(row)"
+              >
+                {{ fouralinkClickButtonsText(fouralinkClickButtons(row)!) }}
+              </p>
             </td>
             <td :class="TD">
               <div class="flex max-w-48 flex-wrap gap-1" :data-testid="`fl-row-pixels-${row.id}`">
@@ -298,6 +347,7 @@ const TD = 'border-b border-default px-3 py-3 align-top'
                 :loading="busy(row, 'restore')"
                 :disabled="anyBusy(row)"
                 :data-testid="`fl-row-restore-${row.id}`"
+                :data-restore="fouralinkRestoreKind(fouralinkRestorePlan(row))"
                 @click="emit('restore', row)"
               />
               <UButton
