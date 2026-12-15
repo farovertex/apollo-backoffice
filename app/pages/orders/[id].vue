@@ -77,7 +77,23 @@ import type { AdTemplate } from '#shared/types/ad-templates'
 import type { MediaAssetView } from '#shared/types/media'
 import { adAddOnSummaryText, readAdAddOn } from '~/utils/ad-add-on'
 import { mediaSrc } from '~/utils/media'
-import { OBJECTIVE_LEAD, campaignLineOfPreset, objectiveOfPreset, pixelLabel } from '~/utils/objective'
+import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
+  DESTINATION_WEBSITE_URL,
+  OBJECTIVE_LEAD,
+  campaignLineOfPreset,
+  destinationOfConfig,
+  isWebsitePlacement,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  objectiveOfPreset,
+  optimizationsOn,
+  pixelLabel,
+  websiteUrlOfConfig
+} from '~/utils/objective'
 import {
   type BuildConflictBody,
   type BuildScreenshotResponse,
@@ -145,6 +161,30 @@ async function loadTemplate(id: string) {
 }
 
 // ── FEAT-050 — the add-on of this order (snapshot first, current template only for pre-feature orders) ───────────────
+// ── FEAT-108 — the Sales Website order: the pixel name of the ad group snapshot and the URL of the ad snapshot ───────
+/** the order's own snapshots decide (never the current templates): Sales `website` placement + a `websiteUrl` destination */
+const websitePixelName = computed(() => {
+  const config = order.value?.adGroupConfig
+  return isWebsitePlacement(config) ? (config?.pixelName?.trim() || null) : null
+})
+const websiteDestinationUrl = computed(() => websiteUrlOfConfig(order.value?.adConfig))
+/** v1.5 (W22) — the optimisations the order's own ad snapshot asked for, by label (the fallback texts: this page loads no `/options`) */
+const isWebsiteAdSnapshot = computed(() => destinationOfConfig(order.value?.adConfig) === DESTINATION_WEBSITE_URL)
+const creativeOptimizationsOn = computed(() => optimizationsOn(
+  CREATIVE_OPTIMIZATION_KEYS,
+  normalizeCreativeOptimizations(order.value?.adConfig?.creativeOptimizations),
+  key => CREATIVE_OPTIMIZATION_FALLBACK_LABELS[key]
+))
+const addOnOptimizationsOn = computed(() => optimizationsOn(
+  ADD_ON_OPTIMIZATION_KEYS,
+  normalizeAddOnOptimizations(order.value?.adConfig?.addOnOptimizations),
+  key => ADD_ON_OPTIMIZATION_FALLBACK_LABELS[key]
+))
+const isWebsiteOrder = computed(() =>
+  !!order.value
+  && (isWebsitePlacement(order.value.adGroupConfig) || destinationOfConfig(order.value.adConfig) === DESTINATION_WEBSITE_URL)
+)
+
 /** `true` only when the snapshot really carries the key: that is how a pre-feature order is recognised */
 const snapshotHasAddOn = computed(() => {
   const snapshot = order.value?.adConfig
@@ -850,6 +890,15 @@ const shotContent = { 'data-testid': 'od-shot' } as Record<string, string>
                     Website URL · ลิงก์ของ pixel ต่อบัญชี
                   </dd>
                 </template>
+                <!-- FEAT-108 — Sales Website: the pixel the build picks by its name, from the snapshot -->
+                <template v-if="isWebsiteOrder">
+                  <dt class="text-muted">
+                    Pixel
+                  </dt>
+                  <dd class="text-highlighted" data-testid="od-pixel-name">
+                    {{ websitePixelName ?? '—' }}
+                  </dd>
+                </template>
                 <!-- FEAT-061 — only a v3 snapshot carries a campaign section -->
                 <template v-if="campaignSnapshot">
                   <dt class="text-muted">
@@ -895,6 +944,29 @@ const shotContent = { 'data-testid': 'od-shot' } as Record<string, string>
                     </span>
                   </div>
                 </dd>
+                <!-- FEAT-108 — Sales Website: the destination URL of the order's ad snapshot -->
+                <template v-if="isWebsiteOrder">
+                  <dt class="text-muted">
+                    Destination URL
+                  </dt>
+                  <dd class="min-w-0 break-all text-highlighted" data-testid="od-destination-url">
+                    {{ websiteDestinationUrl ?? '—' }}
+                  </dd>
+                  <template v-if="isWebsiteAdSnapshot">
+                    <dt class="text-muted">
+                      การปรับแต่งชิ้นงาน
+                    </dt>
+                    <dd class="min-w-0 break-words text-highlighted" data-testid="od-creative-optimizations">
+                      {{ creativeOptimizationsOn.length ? creativeOptimizationsOn.join(' · ') : '–' }}
+                    </dd>
+                    <dt class="text-muted">
+                      การปรับแต่งบริการเสริม
+                    </dt>
+                    <dd class="min-w-0 break-words text-highlighted" data-testid="od-addon-optimizations">
+                      {{ addOnOptimizationsOn.length ? addOnOptimizationsOn.join(' · ') : '–' }}
+                    </dd>
+                  </template>
+                </template>
                 <template v-if="sparkPostCode">
                   <dt class="text-muted">
                     Spark post code

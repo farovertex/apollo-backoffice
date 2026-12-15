@@ -127,6 +127,14 @@
  * time, so the diff ignores it and an untouched Sales edit still diffs to nothing). Switching keeps the Sales choices (budget / bid strategy, placement) in the
  * state, so switching back restores them; the PATCH leaves the keys the new variant forbids out of the body
  * (the API drops the stored ones, api-contract §1.3).
+ *
+ * **FEAT-108** (api-contract v1 §1 / §4 · spec AC-21) — the Sales `website` placement is offered again (it replaces the
+ * FEAT-013 filter below) **while `/options` serves `salesWebsite` / `limits.pixelNameMaxLength`**. Choosing it shows the
+ * required "ชื่อ pixel" field `agt-form-pixel-name` (`config.pixelName`), the read-only fixed-value note
+ * `agt-website-fixed-note` and — while the bid strategy is not Maximum results — the warning `agt-website-bid-warning`
+ * (saving stays possible, spec A3). Payload: Sales sends `pixelName` trimmed with `website`, `null` with `instantPage`;
+ * the Lead variant never sends the key. An API that serves neither list keeps the FEAT-013 behaviour (no `website`
+ * radio, no `pixelName` key).
  */
 import * as z from 'zod'
 import type { FetchError } from 'ofetch'
@@ -269,6 +277,8 @@ interface ConfigState {
   targetCpa: string
   /** Sales only — kept in the state while Lead generation is selected, so switching back restores it */
   placement: string
+  /** FEAT-108 — Sales `website` only; `''` otherwise (sent as `null`) */
+  pixelName: string
   /** FEAT-104 — Lead generation only (sent only while the objective is lead) */
   optimizationGoal: string
   /** FEAT-104 — Lead generation only */
@@ -408,6 +418,7 @@ function configStateFrom(config: FillableConfig): ConfigState {
     targetCpa: config.targetCpa === null || config.targetCpa === undefined ? '' : String(config.targetCpa),
     // FEAT-104 — a lead row has no placement: start from the system default so a switch to Sales has one
     placement: config.placement ?? props.options.systemDefault?.placement ?? '',
+    pixelName: config.pixelName ?? '',
     optimizationGoal: config.optimizationGoal
       ?? leadDefaults?.optimizationGoal ?? props.options.optimizationGoal?.[0]?.value ?? '',
     optimizationEvent: config.optimizationEvent
@@ -629,7 +640,8 @@ const SECTIONS = [
   {
     id: 'placement' as const,
     heading: 'ตำแหน่งการเพิ่มประสิทธิภาพ',
-    keys: ['placement'] as const
+    // FEAT-108 — the pixel name is typed in this section, so a `config.pixelName` issue opens it
+    keys: ['placement', 'pixelName'] as const
   },
   {
     id: 'audience' as const,
@@ -809,12 +821,59 @@ const showAdGroupBudget = computed(() =>
   || budgetClientError.value
   || ['type', 'amount', 'currency'].some(key => serverErrors.value[`config.budget.${key}`] !== undefined)
 )
+// ── FEAT-108 · Sales optimisation location "เว็บไซต์" (pixel by name) ───────────────────────────────────────────────────
+const PLACEMENT_WEBSITE = 'website'
+/** the words this feature adds around the `/options` labels */
+const WEBSITE_TEXT = {
+  pixelLabel: 'ชื่อ pixel',
+  pixelHelp: 'ต้องตรงกับชื่อ pixel ใน TikTok ทุกตัวอักษร',
+  pixelPlaceholder: 'เช่น OHM T',
+  goal: 'เป้าหมาย',
+  event: 'กิจกรรม',
+  bid: 'การเสนอราคา',
+  fixedTitle: 'ค่าที่ worker ตั้งให้เองเมื่อเลือกเว็บไซต์',
+  bidWarning: 'build แบบเว็บไซต์รองรับเฉพาะ ผลลัพธ์สูงสุด — build จะถูกปฏิเสธ',
+  /** the API's own sentence (`PIXEL_NAME_MESSAGES.required`, api-contract §1.1) */
+  pixelRequired: 'ตำแหน่งการเพิ่มประสิทธิภาพ "เว็บไซต์" ต้องระบุชื่อ pixel',
+  pixelTooLong: (max: number) => `pixelName ยาวเกิน ${max} ตัว`
+} as const
+const DEFAULT_PIXEL_NAME_MAX = 100
 /**
- * FEAT-013 — the `website` choice is hidden in the BO (the API still accepts and stores it, A4/A5). Filtered by
- * **value**, never by index, so any other item `/options` serves still renders. A stored `website` row therefore
- * shows no selected radio; its value is kept and only leaves the form when the user picks the instant page.
+ * Does the API serve the FEAT-108 contract (`salesWebsite` and / or `limits.pixelNameMaxLength`)? Everything of
+ * this feature — the `website` radio item, the field, the key in the body — hangs off it, so the form still works
+ * against an API that predates it (it then behaves as after FEAT-013: no `website` choice, no `pixelName` key).
  */
-const placementOptions = computed(() => (props.options.placement ?? []).filter(item => item.value !== 'website'))
+const websiteSupported = computed(() =>
+  props.options.salesWebsite !== undefined || typeof props.options.limits?.pixelNameMaxLength === 'number'
+)
+const pixelNameMax = computed(() => props.options.limits?.pixelNameMaxLength ?? DEFAULT_PIXEL_NAME_MAX)
+/** the Website variant of the Sales form is the one that shows the pixel field (the Lead form never does) */
+const isWebsite = computed(() => websiteSupported.value && !isLead.value && state.config.placement === PLACEMENT_WEBSITE)
+/** `website` is offered while the API serves the contract (FEAT-108); before that FEAT-013 hid it, by **value** */
+const placementOptions = computed(() =>
+  (props.options.placement ?? []).filter(item => item.value !== PLACEMENT_WEBSITE || websiteSupported.value)
+)
+/** the one bid strategy the Website build accepts (`options.salesWebsite.locked`, contract §1.3) */
+const websiteLockedBid = computed(() => props.options.salesWebsite?.locked?.bidStrategy ?? 'maxResults')
+/** spec A3 — a warning only: `website` + another bid strategy is storable, the build refuses it at `checking` */
+const showWebsiteBidWarning = computed(() =>
+  isWebsite.value && state.config.campaign.bidStrategy !== '' && state.config.campaign.bidStrategy !== websiteLockedBid.value
+)
+/** "เป้าหมาย · กิจกรรม · การเสนอราคา" of the read-only note, every label from `/options` */
+const websiteFixedText = computed(() => {
+  const site = props.options.salesWebsite
+  if (!site) return ''
+  return joinSummary([
+    site.fixed?.optimizationGoalLabel ? `${WEBSITE_TEXT.goal}: ${site.fixed.optimizationGoalLabel}` : '',
+    site.fixed?.optimizationEventLabel ? `${WEBSITE_TEXT.event}: ${site.fixed.optimizationEventLabel}` : '',
+    `${WEBSITE_TEXT.bid}: ${labelOf(props.options.bidStrategy, websiteLockedBid.value)}`
+  ]) ?? ''
+})
+
+/** Instant Page again → the name is gone (the body sends `null`, contract §4) */
+watch(() => state.config.placement, (placement) => {
+  if (placement !== PLACEMENT_WEBSITE) state.config.pixelName = ''
+})
 
 // ── TASK-adgroup-targeting · targeting mode + spending power ─────────────────────────────────────────────────────────
 /**
@@ -1165,7 +1224,8 @@ function makeSchema(
   minBudget: Record<string, number>,
   limits: AdGroupListLimits,
   campaignMin: Record<string, number> | null,
-  daypartingOn: boolean
+  daypartingOn: boolean,
+  pixel: { on: boolean, max: number }
 ) {
   return z.object({
     name: z.string().trim().min(1, 'Name is required').max(100, 'Name must be at most 100 characters'),
@@ -1185,6 +1245,8 @@ function makeSchema(
       targetCpa: z.string().trim(),
       // FEAT-104 — required for Sales only (refinement below)
       placement: z.string(),
+      // FEAT-108 — required for a Sales `website` placement only (refinement below)
+      pixelName: z.string(),
       optimizationGoal: z.string(),
       optimizationEvent: z.string(),
       locations: z.array(z.string()).min(1, 'Select at least one location'),
@@ -1224,6 +1286,15 @@ function makeSchema(
     }
     if (!lead && data.config.placement === '') {
       ctx.addIssue({ code: 'custom', path: ['config', 'placement'], message: 'Placement is required' })
+    }
+    // FEAT-108 — the Website placement needs the pixel's name (the API's own sentence), at most `pixelNameMaxLength`
+    if (pixel.on && !lead && data.config.placement === PLACEMENT_WEBSITE) {
+      const pixelName = data.config.pixelName.trim()
+      if (pixelName === '') {
+        ctx.addIssue({ code: 'custom', path: ['config', 'pixelName'], message: WEBSITE_TEXT.pixelRequired })
+      } else if (pixelName.length > pixel.max) {
+        ctx.addIssue({ code: 'custom', path: ['config', 'pixelName'], message: WEBSITE_TEXT.pixelTooLong(pixel.max) })
+      }
     }
     if (campaign.budgetStrategy === '') {
       ctx.addIssue({ code: 'custom', path: ['config', 'campaign', 'budgetStrategy'], message: MSG.budgetStrategy })
@@ -1344,7 +1415,8 @@ const schema = computed(() => makeSchema(
   props.options.minBudget ?? {},
   listLimits.value,
   props.options.campaignMinBudget ?? null,
-  daypartingSupported.value
+  daypartingSupported.value,
+  { on: websiteSupported.value, max: pixelNameMax.value }
 ))
 
 // ── body building ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1402,6 +1474,11 @@ function configFromState(): AdGroupConfig {
           optimizationEvent: c.optimizationEvent as AdGroupConfig['optimizationEvent']
         }
       : { placement: c.placement as AdGroupConfig['placement'] }),
+    // FEAT-108 — Sales only, and only against an API that serves the feature: the typed name (trimmed) with
+    // `website`, `null` with the instant page; the Lead variant never sends the key (contract §4)
+    ...(!lead && websiteSupported.value
+      ? { pixelName: c.placement === PLACEMENT_WEBSITE ? c.pixelName.trim() : null }
+      : {}),
     locations: [...c.locations],
     ageGroups: [...c.ageGroups] as AdGroupConfig['ageGroups'],
     gender: c.gender as AdGroupConfig['gender'],
@@ -1464,7 +1541,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
  * right after `dayparting`)
  */
 const CONFIG_KEYS = [
-  'adGroupNamePrefix', 'campaign', 'targetCpa', 'placement', 'optimizationGoal', 'optimizationEvent', 'locations', 'ageGroups', 'gender', 'targetingMode',
+  'adGroupNamePrefix', 'campaign', 'targetCpa', 'placement', 'pixelName', 'optimizationGoal', 'optimizationEvent', 'locations', 'ageGroups', 'gender', 'targetingMode',
   'spendingPower', 'budget', 'schedule', 'timezone', 'dayparting', 'daypartingSchedule', 'audiences', 'interests',
   'languages', 'advancedPlacement'
 ] as const satisfies readonly (keyof AdGroupConfig)[]
@@ -1496,7 +1573,8 @@ function patchBodyFrom(original: AdGroupTemplate, name: string, description: str
     // the API drops the stored one itself when the objective switches (api-contract §1.3)
     if (next[key] === undefined) continue
     // TASK-adgroup-dayparting — a row written before v3.2 has no `daypartingSchedule`: it reads as `null`
-    const stored = key === 'daypartingSchedule'
+    // FEAT-108 — a row written before the feature has no `pixelName`: it reads as `null`
+    const stored = key === 'daypartingSchedule' || key === 'pixelName'
       ? (original.config?.[key] ?? null)
       : key === 'campaign' ? campaignDiffBase(original.config?.campaign) : original.config?.[key]
     if (!deepEqual(next[key], stored)) {
@@ -1536,6 +1614,8 @@ const visibleFieldNames = computed(() => {
   if (objectiveSupported.value) names.push('config.campaign.objective')
   if (isLead.value) names.push('config.optimizationGoal', 'config.optimizationEvent')
   else names.push('config.placement')
+  // FEAT-108 — the pixel field exists only for a Sales `website` placement
+  if (isWebsite.value) names.push('config.pixelName')
   if (targetingSupported.value) names.push('config.targetingMode', 'config.spendingPower')
   if (showCampaignBudget.value) names.push('config.campaign.budget.type', 'config.campaign.budget.amount')
   if (showTargetCpa.value) names.push('config.targetCpa')
@@ -2151,7 +2231,7 @@ const submitLabel = computed(() => {
                 class="xl:col-span-2"
                 :error="serverErrors['config.placement']"
               >
-                <!-- FEAT-013: `website` is filtered out; a stored `website` value shows no selected radio -->
+                <!-- FEAT-108: `website` is offered while `/options` serves the feature (FEAT-013 hid it before) -->
                 <URadioGroup
                   v-model="state.config.placement"
                   :items="placementOptions"
@@ -2160,6 +2240,44 @@ const submitLabel = computed(() => {
                   data-testid="agt-form-placement"
                 />
               </UFormField>
+
+              <!-- FEAT-108 — Sales Website: the pixel is picked by its name on TikTok (decision W1) -->
+              <UFormField
+                v-if="isWebsite"
+                :label="WEBSITE_TEXT.pixelLabel"
+                name="config.pixelName"
+                required
+                :help="WEBSITE_TEXT.pixelHelp"
+                :error="serverErrors['config.pixelName']"
+              >
+                <UInput
+                  v-model="state.config.pixelName"
+                  :maxlength="pixelNameMax"
+                  :placeholder="WEBSITE_TEXT.pixelPlaceholder"
+                  :disabled="submitting"
+                  class="w-full"
+                  data-testid="agt-form-pixel-name"
+                />
+              </UFormField>
+
+              <div
+                v-if="isWebsite && websiteFixedText"
+                class="self-start rounded-md border border-default bg-elevated/50 px-3 py-2 text-sm text-muted"
+                data-testid="agt-website-fixed-note"
+              >
+                <span class="font-medium text-default">{{ WEBSITE_TEXT.fixedTitle }}</span>
+                <span class="block">{{ websiteFixedText }}</span>
+              </div>
+
+              <UAlert
+                v-if="showWebsiteBidWarning"
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :description="WEBSITE_TEXT.bidWarning"
+                class="xl:col-span-2"
+                data-testid="agt-website-bid-warning"
+              />
             </div>
           </section>
 

@@ -311,7 +311,10 @@ function placementCell(template: AdGroupTemplate): string {
   if (objectiveOfTemplate(template) === OBJECTIVE_LEAD) {
     return labelOf(options.value?.optimizationGoal, template.config?.optimizationGoal)
   }
-  return labelOf(options.value?.placement, template.config?.placement)
+  const placement = labelOf(options.value?.placement, template.config?.placement)
+  // FEAT-108 — a Sales Website row also names the pixel the build picks: `เว็บไซต์ · pixel <name>`
+  const pixelName = template.config?.pixelName?.trim()
+  return template.config?.placement === 'website' && pixelName ? `${placement} · pixel ${pixelName}` : placement
 }
 
 /** FEAT-083 — the view's top-level `currency` (fallback `config.budget.currency` for an older API), `?` when unknown */
@@ -752,7 +755,12 @@ function onDeleted() {
                   </div>
                 </td>
                 <td class="border-b border-default px-3 py-2">
-                  <span class="whitespace-nowrap" data-testid="agt-placement">{{ placementCell(template) }}</span>
+                  <!-- FEAT-108: a Website row carries the pixel name too → it may wrap (long names) instead of widening the table -->
+                  <span
+                    :class="template.config?.pixelName ? 'line-clamp-2 max-w-48 break-words' : 'whitespace-nowrap'"
+                    :title="template.config?.pixelName ? placementCell(template) : undefined"
+                    data-testid="agt-placement"
+                  >{{ placementCell(template) }}</span>
                 </td>
                 <td class="border-b border-default px-3 py-2">
                   <div class="flex items-center gap-1.5">
