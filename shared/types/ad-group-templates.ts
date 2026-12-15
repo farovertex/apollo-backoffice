@@ -156,6 +156,13 @@ export interface AdGroupConfig {
    * FEAT-104: **Sales only** — a Lead generation config has no such key (sending it = 400), hence optional here.
    */
   placement?: Placement
+  /**
+   * FEAT-108 (api-contract v1 §1.1) — **Sales only**: the TikTok pixel the build picks by its exact name. Required
+   * (non-empty, ≤ 100 characters) while `placement = 'website'`, `null` with `instantPage`; a Lead generation config has no
+   * such key (sending it = 400). Optional in this type so a response of an API that predates the feature
+   * still type-checks (such a row reads as `null`).
+   */
+  pixelName?: string | null
   /** FEAT-104 — Lead generation only (required there, forbidden with Sales) */
   optimizationGoal?: OptimizationGoal
   /** FEAT-104 — Lead generation only (required there, forbidden with Sales) */
@@ -347,6 +354,19 @@ export interface AdGroupTemplateOptions {
   optimizationEvent?: OptionItem[]
   /** FEAT-104 — the locked campaign values and the defaults of the Lead generation variant */
   leadGeneration?: LeadGenerationOptions
+  /**
+   * FEAT-108 (api-contract v1 §1.3) — `limits.pixelNameMaxLength` (100). Optional: an API that predates the feature
+   * serves neither this nor `salesWebsite`, and then the form keeps hiding the `website` placement (FEAT-013).
+   */
+  limits?: { pixelNameMaxLength?: number }
+  /** FEAT-108 (api-contract v1 §1.3) — the fixed values of the Sales Website build path (read-only note) */
+  salesWebsite?: SalesWebsiteOptions
+}
+
+/** FEAT-108 (api-contract v1 §1.3) — `options.salesWebsite` */
+export interface SalesWebsiteOptions {
+  locked: { bidStrategy: BidStrategy }
+  fixed: { optimizationGoalLabel: string, optimizationEventLabel: string }
 }
 
 /** FEAT-104 (api-contract v1 §1.6) — `options.leadGeneration` */

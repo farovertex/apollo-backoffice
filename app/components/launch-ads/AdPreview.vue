@@ -26,7 +26,20 @@ import type {
   OptionItem
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
-import { DESTINATION_URL, destinationOfTemplate } from '~/utils/objective'
+import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
+  DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
+  destinationOfTemplate,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  optimizationLabel,
+  optimizationsOn,
+  websiteUrlOfConfig
+} from '~/utils/objective'
 import { adAddOnSummaryText, readAdAddOn } from '~/utils/ad-add-on'
 import { ctaValuesFrom } from '~/utils/ad-cta'
 import { hasButtonImage } from '~/utils/ad-cta-image'
@@ -92,7 +105,25 @@ const destinationPage = computed(() => instantPageOf(props.template?.config?.des
  * links to the site of the pixel chosen per advertiser (decisions 14, 17).
  */
 const isUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_URL)
+/**
+ * FEAT-108 — the Sales Website mode (`websiteUrl`): no instant page, no ad texts, no add-on; the ad keeps the post's
+ * own text and links to the URL stored in the template. Since api-contract v1.4 (W20) it carries product details like
+ * the Lead mode does. Its own flag — `isUrl` stays the Lead one.
+ */
+const isWebsiteUrl = computed(() => destinationOfTemplate(props.template) === DESTINATION_WEBSITE_URL)
+const websiteUrl = computed(() => websiteUrlOfConfig(props.template?.config))
 const productDetails = computed(() => props.template?.config?.productDetails ?? null)
+/** FEAT-108 v1.5 (W22) — the items that are ON, by label ("–" when none); a row without the keys reads as none */
+const creativeOptimizationsOn = computed(() => optimizationsOn(
+  CREATIVE_OPTIMIZATION_KEYS,
+  normalizeCreativeOptimizations(props.template?.config?.creativeOptimizations),
+  key => optimizationLabel(props.options?.creativeOptimizations, key, CREATIVE_OPTIMIZATION_FALLBACK_LABELS)
+))
+const addOnOptimizationsOn = computed(() => optimizationsOn(
+  ADD_ON_OPTIMIZATION_KEYS,
+  normalizeAddOnOptimizations(props.template?.config?.addOnOptimizations),
+  key => optimizationLabel(props.options?.addOnOptimizations, key, ADD_ON_OPTIMIZATION_FALLBACK_LABELS)
+))
 const URL_TEXT = {
   texts: 'ใช้ข้อความของโพสต์ (ไม่มีข้อความโฆษณาใน template)',
   site: 'ลิงก์ของ pixel ต่อบัญชี (ดู Targets)',
@@ -258,7 +289,7 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           ข้อความ
         </dt>
         <dd class="flex min-w-0 flex-col gap-0.5" :data-testid="`${testid}-texts`">
-          <span v-if="isUrl" class="text-dimmed">{{ URL_TEXT.texts }}</span>
+          <span v-if="isUrl || isWebsiteUrl" class="text-dimmed">{{ URL_TEXT.texts }}</span>
           <template v-else-if="adTexts.length > 0">
             <span
               v-for="(text, i) in adTexts"
@@ -306,11 +337,41 @@ const IMAGE_ERROR_TITLE = 'โหลดรูปไม่ได้'
           </dd>
         </template>
 
-        <dt v-if="!isUrl" class="text-muted">
+        <!-- FEAT-108 — Sales Website: the URL stored in the template (no instant page) -->
+        <template v-if="isWebsiteUrl">
+          <dt class="text-muted">
+            เว็บไซต์
+          </dt>
+          <dd class="min-w-0 break-all text-highlighted" :title="websiteUrl ?? undefined" :data-testid="`${testid}-destination-url`">
+            {{ websiteUrl ?? '—' }}
+          </dd>
+          <!-- v1.4 (W20): the same row, same test id as Lead; a stored row without the key reads as the default -->
+          <dt class="text-muted">
+            รายละเอียดสินค้า
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-product-details`">
+            {{ URL_TEXT.productDetails(productDetails?.items?.length ?? 0, productDetails?.clearSuggested === true) }}
+          </dd>
+          <!-- v1.5 (W22): which optimisations the system turns on ("–" = none, all off) -->
+          <dt class="text-muted">
+            การปรับแต่งชิ้นงาน
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-creative-optimizations`">
+            {{ creativeOptimizationsOn.length ? creativeOptimizationsOn.join(' · ') : '–' }}
+          </dd>
+          <dt class="text-muted">
+            การปรับแต่งบริการเสริม
+          </dt>
+          <dd class="min-w-0 break-words text-highlighted" :data-testid="`${testid}-addon-optimizations`">
+            {{ addOnOptimizationsOn.length ? addOnOptimizationsOn.join(' · ') : '–' }}
+          </dd>
+        </template>
+
+        <dt v-if="!isUrl && !isWebsiteUrl" class="text-muted">
           อินสแตนท์เพจ
         </dt>
         <dd
-          v-if="!isUrl"
+          v-if="!isUrl && !isWebsiteUrl"
           class="flex min-w-0 flex-col gap-0.5"
           :data-testid="`${testid}-page`"
           :data-button="buttonMode"

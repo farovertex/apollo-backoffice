@@ -42,8 +42,10 @@ export type AdIdentitySource = 'authorizedPosts'
 /**
  * FEAT-104 (api-contract v1 §2.1) — `instantPage` (Sales path, unchanged) or `url` (Website URL, Lead generation
  * path: no URL in the template — the build uses the site link of the pixel chosen per advertiser).
+ * FEAT-108 (api-contract v1 §2.1) adds `websiteUrl` — the Sales Website path: the template carries its own `url`
+ * and has no ad text / display-card add-on / product details.
  */
-export type AdDestinationMode = 'instantPage' | 'url'
+export type AdDestinationMode = 'instantPage' | 'url' | 'websiteUrl'
 /**
  * One call-to-action in the Ads Manager tree. Stored key is stable; the BO shows the Thai `label`
  * from `/options`. The runner clicks the tree node id that the key maps to.
@@ -159,11 +161,17 @@ export interface AdDestinationUrl {
   mode: 'url'
 }
 
-/** `config.destination` — discriminated on `mode` (FEAT-104 api-contract v1 §2.1). */
-export type AdDestination = AdDestinationInstantPage | AdDestinationUrl
+/** FEAT-108 — `config.destination` of a Sales Website template: strict, exactly `mode` + `url` (http(s), trimmed). */
+export interface AdDestinationWebsiteUrl {
+  mode: 'websiteUrl'
+  url: string
+}
+
+/** `config.destination` — discriminated on `mode` (FEAT-104 api-contract v1 §2.1, FEAT-108 §2.1). */
+export type AdDestination = AdDestinationInstantPage | AdDestinationUrl | AdDestinationWebsiteUrl
 
 /**
- * FEAT-104 (api-contract v1 §2.1) — `config.productDetails`, **url only** (forbidden with `instantPage`):
+ * FEAT-104 (api-contract v1 §2.1) — `config.productDetails`, **`url` and (v1.4, W20) `websiteUrl`** (forbidden with `instantPage`):
  * `clearSuggested` = the worker clears the texts TikTok fills in after the URL; `items` = the texts the admin
  * adds (≤ `limits.productDetailsMaxItems`, each trimmed 1..`limits.productDetailMaxLength`, unique).
  */
@@ -172,9 +180,26 @@ export interface AdProductDetails {
   items: string[]
 }
 
+/**
+ * FEAT-108 api-contract v1.5 (owner decision W22) — `config.creativeOptimizations`, **`websiteUrl` only** (the API
+ * answers 400 at the key with `url` / `instantPage`): which of the ad page's "การปรับแต่งชิ้นงาน" items the worker turns
+ * ON (ticked) — every other item is turned off. Strict object, both members required when the object is sent.
+ */
+export interface AdCreativeOptimizations {
+  imageQuality: boolean
+  resize: boolean
+}
+
+/** FEAT-108 v1.5 (W22) — `config.addOnOptimizations`, `websiteUrl` only: the "การปรับแต่งบริการเสริม" items */
+export interface AdAddOnOptimizations {
+  productOverlay: boolean
+  ctaOptimization: boolean
+  adCard: boolean
+}
+
 /** narrows `config.destination` to its Instant Page variant (null for `url` / a malformed row) */
 export function instantPageOf(destination: AdDestination | null | undefined): AdDestinationInstantPage | null {
-  return destination && destination.mode !== 'url' && 'page' in destination ? destination : null
+  return destination && destination.mode !== 'url' && destination.mode !== 'websiteUrl' && 'page' in destination ? destination : null
 }
 
 /** `config.cta` — the call-to-action texts to leave checked (at least one). */
@@ -273,8 +298,17 @@ export interface AdConfig {
    * every reader treats absence the same as `[]`, and `[]` means the worker never touches the control.
    */
   adTexts?: string[]
-  /** FEAT-104 — Website URL templates only (10th key, after `adTexts`); absent on an Instant Page template */
+  /**
+   * FEAT-104 — `url` templates; FEAT-108 v1.4 — `websiteUrl` too (10th key, after `adTexts`); absent on an Instant Page
+   * template and on a `websiteUrl` row saved before v1.4 (read as the default `{ clearSuggested: false, items: [] }`)
+   */
   productDetails?: AdProductDetails
+  /**
+   * FEAT-108 v1.5 (W22) — `websiteUrl` only (11th / 12th key); absent on `url` / `instantPage` templates and on a
+   * `websiteUrl` row saved before v1.5 (read as all `false`)
+   */
+  creativeOptimizations?: AdCreativeOptimizations
+  addOnOptimizations?: AdAddOnOptimizations
 }
 
 /**
@@ -517,7 +551,7 @@ export interface AdTemplateOptions {
   identitySource: OptionItem[]
   /** `first`, `named`, `authCode` (FEAT-017; only `authCode` is offered by the form) */
   postSelection: OptionItem[]
-  /** FEAT-104 — `instantPage` / `url` (one item on an API that predates the feature) */
+  /** FEAT-104 — `instantPage` / `url` (one item on an API that predates the feature); FEAT-108 adds `websiteUrl` last */
   destinationMode: OptionItem[]
   /** `first`, `named`, `create` (FEAT-017; only `create` is offered by the form) */
   pageSelection: OptionItem[]
@@ -559,6 +593,13 @@ export interface AdTemplateOptions {
    * hides `donateNow` itself.
    */
   urlCtaValues?: string[]
+  /**
+   * FEAT-108 api-contract v1.5 #2 (W22) — the labels of the optimisation checkboxes, one `{ value, label }` list per
+   * group (`value` = the key of the config object). **Shape assumed** (the API's `/options` block was not served when
+   * the BO was written): an absent / malformed list falls back to the contract's texts, item by item.
+   */
+  creativeOptimizations?: OptionItem[]
+  addOnOptimizations?: OptionItem[]
 }
 
 /**

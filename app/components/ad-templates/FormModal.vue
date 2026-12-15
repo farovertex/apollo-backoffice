@@ -183,6 +183,24 @@
  *   `adt-pd-clear` and the add / remove list (`adt-pd-input`, `adt-pd-add`, `adt-pd-item`, `adt-pd-remove`, counter
  *   `adt-pd-count`, inline message `adt-pd-error`; limits from `options.limits`).
  * Instant Page: form and body exactly as before (no `productDetails` key).
+ *
+ * **FEAT-108** (api-contract v1 §2 / §4 · spec AC-22) — the radio's third item `websiteUrl` ("เว็บไซต์ — ยอดขาย
+ * (ระบุ URL)", from `options.destinationMode`). It has **its own flag, `isWebsiteUrl`; `isUrl` (the Lead mode) is not
+ * widened** — every block that is hidden in both modes says so in the template (`!isUrl && !isWebsiteUrl`). With it:
+ * - the required URL field `adt-form-destination-url` (`config.destination.url`: http(s), ≤ `limits.urlMaxLength`);
+ * - the Instant Page fields, the ad-text section, the Add-On section and the product-details section are not
+ *   rendered; one note says so (`adt-website-adtexts-note`, `adt-website-addon-note`); the body carries
+ *   `destination { mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null`;
+ * - product details (api-contract v1.4 · owner decision W20): the section `adt-sec-product-details` is shown for
+ *   `websiteUrl` exactly as for `url` (`isProductDetails` = `isUrl || isWebsiteUrl`: same component, test ids,
+ *   limits, client rules and body key `productDetails { clearSuggested, items }`); a template stored without the
+ *   key (created before v1.4) opens with the default `{ clearSuggested: false, items: [] }`. Switching to Instant
+ *   Page does not send the key (the state keeps it, so switching back restores it); between `url` and `websiteUrl`
+ *   the block is kept;
+ * - the Lead-only places (`adt-url-pixel-note`, the CTA pruning of `url`) do not apply: the CTA list stays the full one;
+ * - the API's 400 at `config.destination.url` lands on the URL field (it is a field of its own, so `ISSUE_FOLD`'s
+ *   `config.destination` → `config.destination.mode` does not catch it).
+ * Instant Page and Website URL (Lead): form and body exactly as before.
  */
 import * as z from 'zod'
 import type { FetchError } from 'ofetch'
@@ -226,6 +244,8 @@ import type {
   AdTemplateOptions,
   AdTemplatePostInfo,
   AdTemplatePostInfoSummary,
+  AdAddOnOptimizations,
+  AdCreativeOptimizations,
   AdProductDetails,
   CreateAdTemplateBody,
   OptionItem,
@@ -236,7 +256,27 @@ import type {
   VerifyPostInfoResponse
 } from '#shared/types/ad-templates'
 import { instantPageOf } from '#shared/types/ad-templates'
-import { DESTINATION_URL, destinationOfConfig } from '~/utils/objective'
+import {
+  ADD_ON_OPTIMIZATION_FALLBACK_LABELS,
+  ADD_ON_OPTIMIZATION_KEYS,
+  CREATIVE_OPTIMIZATION_FALLBACK_LABELS,
+  CREATIVE_OPTIMIZATION_KEYS,
+  DESTINATION_URL,
+  DESTINATION_WEBSITE_URL,
+  addOnOptimizationsForBody,
+  creativeOptimizationsForBody,
+  defaultAddOnOptimizations,
+  defaultCreativeOptimizations,
+  destinationOfConfig,
+  isProductDetailsMode,
+  normalizeAddOnOptimizations,
+  normalizeCreativeOptimizations,
+  optimizationLabel,
+  productDetailsForBody,
+  storedAddOnOptimizations,
+  storedCreativeOptimizations,
+  storedProductDetails
+} from '~/utils/objective'
 
 const props = withDefaults(defineProps<{
   /** null = create, a row = edit */
@@ -338,6 +378,8 @@ interface ConfigState {
   /** `page` is always `create` — the values of the instant page the build makes */
   destination: {
     mode: string
+    /** FEAT-108 — `websiteUrl` only (the Sales Website destination URL); `''` otherwise */
+    url: string
     page: {
       selection: string
       buttonText: string
@@ -371,6 +413,9 @@ interface ConfigState {
   addOn: AddOnState
   /** FEAT-104 — Website URL only (sent only while `destination.mode === 'url'`) */
   productDetails: AdProductDetails
+  /** FEAT-108 v1.5 (W22) — Sales Website only (sent only while `destination.mode === 'websiteUrl'`); default all unticked */
+  creativeOptimizations: AdCreativeOptimizations
+  addOnOptimizations: AdAddOnOptimizations
 }
 
 interface UtmState {
@@ -510,6 +555,7 @@ function configStateFrom(
     },
     destination: {
       mode: config?.destination?.mode ?? '',
+      url: config?.destination?.mode === DESTINATION_WEBSITE_URL ? config.destination.url ?? '' : '',
       page: {
         selection: PAGE_CREATE,
         buttonText: createPage?.buttonText ?? '',
@@ -539,7 +585,10 @@ function configStateFrom(
     productDetails: {
       clearSuggested: config?.productDetails?.clearSuggested === true,
       items: [...(config?.productDetails?.items ?? [])]
-    }
+    },
+    // FEAT-108 v1.5 — a row without the keys (any other mode, or a website row before v1.5) opens all unticked
+    creativeOptimizations: normalizeCreativeOptimizations(config?.creativeOptimizations),
+    addOnOptimizations: normalizeAddOnOptimizations(config?.addOnOptimizations)
   }
 }
 
@@ -956,6 +1005,13 @@ function pruneCtaForUrl() {
 watch(() => state.config.destination.mode, (mode) => {
   if (mode === DESTINATION_URL) pruneCtaForUrl()
   else ctaRemovedForUrl.value = []
+  // FEAT-108 v1.5 (W22) — switching **to** `websiteUrl` starts from the stored ticks of a stored `websiteUrl` row,
+  // else from the default (all unticked); switching away leaves nothing to carry: the body has no such key then
+  if (mode === DESTINATION_WEBSITE_URL) {
+    const stored = sourceRow.value?.config
+    state.config.creativeOptimizations = storedCreativeOptimizations(stored) ?? defaultCreativeOptimizations()
+    state.config.addOnOptimizations = storedAddOnOptimizations(stored) ?? defaultAddOnOptimizations()
+  }
 })
 
 /**
@@ -1311,8 +1367,8 @@ const sectionSummary = computed<Record<string, string | null>>(() => {
     ]),
     destination: joinSummary([
       labelOf(props.options.destinationMode, c.destination.mode),
-      // FEAT-104 — a Website URL template has no instant-page button to describe
-      c.destination.mode === DESTINATION_URL
+      // FEAT-104 — a Website URL template has no instant-page button to describe (FEAT-108: nor a Website one)
+      c.destination.mode === DESTINATION_URL || c.destination.mode === DESTINATION_WEBSITE_URL
         ? ''
         : (page.buttonMode === 'image' ? SUMMARY_TEXT.buttonImage : SUMMARY_TEXT.buttonText),
       labelOf(props.options.triState, c.allowOnTiktokPlatforms)
@@ -1395,13 +1451,22 @@ function resetToDefaults() {
   next.identity.post.code = storedSparkCode(sourceRow.value?.config)
   next.utm = utmStateFrom(sourceRow.value?.config?.utm)
   const stored = sourceRow.value?.config
-  next.productDetails = destinationOfConfig(stored) === DESTINATION_URL
+  next.productDetails = isProductDetailsMode(destinationOfConfig(stored))
     ? {
         clearSuggested: stored?.productDetails?.clearSuggested === true,
         items: [...(stored?.productDetails?.items ?? [])]
       }
     : { clearSuggested: false, items: [] }
+  // FEAT-108 v1.5 — ours, not a TikTok default: a stored `websiteUrl` row gets its ticks back, anything else all unticked
+  next.creativeOptimizations = storedCreativeOptimizations(stored) ?? defaultCreativeOptimizations()
+  next.addOnOptimizations = storedAddOnOptimizations(stored) ?? defaultAddOnOptimizations()
   if (next.destination.mode === DESTINATION_URL) {
+    next.adTexts = []
+    next.addOn = addOnStateFrom(null, null)
+  }
+  // FEAT-108 — the URL is ours, not a TikTok default: a stored `websiteUrl` row gets its URL back; no texts, no add-on
+  next.destination.url = stored?.destination?.mode === DESTINATION_WEBSITE_URL ? stored.destination.url ?? '' : ''
+  if (next.destination.mode === DESTINATION_WEBSITE_URL) {
     next.adTexts = []
     next.addOn = addOnStateFrom(null, null)
   }
@@ -1438,6 +1503,27 @@ const limits = computed<Required<AdTemplateLimits>>(() => ({
 
 // ── FEAT-104 · Website URL destination + product details ───────────────────────────────────────────────────────────
 const isUrl = computed(() => state.config.destination.mode === DESTINATION_URL)
+/** FEAT-108 — the Sales Website destination; deliberately **not** part of `isUrl` (that flag is the Lead behaviour) */
+const isWebsiteUrl = computed(() => state.config.destination.mode === DESTINATION_WEBSITE_URL)
+/** W20 / api-contract v1.4 — the product-details block belongs to both URL modes (Lead `url`, Sales `websiteUrl`) */
+const isProductDetails = computed(() => isProductDetailsMode(state.config.destination.mode))
+
+// ── FEAT-108 api-contract v1.5 (owner decision W22) · optimisation checkboxes of the Sales Website mode ────────────────
+/** page chrome of the two groups; the item labels come from `/ad-templates/options` (fallback: the contract's texts) */
+const OPTIMIZATION_TEXT = {
+  heading: 'การปรับแต่งอัตโนมัติของ TikTok',
+  creativeGroup: 'การปรับแต่งชิ้นงาน',
+  addOnGroup: 'การปรับแต่งบริการเสริม',
+  help: 'ติ๊ก = ระบบเปิดรายการนั้นใน TikTok · ไม่ติ๊ก = ระบบปิดให้'
+} as const
+const creativeOptimizationItems = computed(() => CREATIVE_OPTIMIZATION_KEYS.map(key => ({
+  key,
+  label: optimizationLabel(props.options.creativeOptimizations, key, CREATIVE_OPTIMIZATION_FALLBACK_LABELS)
+})))
+const addOnOptimizationItems = computed(() => ADD_ON_OPTIMIZATION_KEYS.map(key => ({
+  key,
+  label: optimizationLabel(props.options.addOnOptimizations, key, ADD_ON_OPTIMIZATION_FALLBACK_LABELS)
+})))
 
 /** the API's own sentences (api-contract §2.1 `URL_DESTINATION_MESSAGES`, `PRODUCT_DETAILS_MESSAGES`) */
 const URL_MESSAGES = {
@@ -1446,6 +1532,21 @@ const URL_MESSAGES = {
   pdDuplicate: 'รายละเอียดสินค้าห้ามซ้ำ',
   pdEmpty: 'รายละเอียดสินค้าว่างไม่ได้',
   pdTooLong: (max: number) => `รายละเอียดสินค้ายาวเกิน ${max} ตัว`
+} as const
+
+/** FEAT-108 — the API's own sentences (`WEBSITE_URL_MESSAGES`, api-contract §2.2) + the page chrome of the Sales Website mode */
+const WEBSITE_TEXT = {
+  urlRequired: 'URL ปลายทางว่างไม่ได้',
+  urlFormat: 'ต้องเป็น URL ที่ขึ้นต้นด้วย http:// หรือ https://',
+  urlTooLong: (max: number) => `URL ยาวเกิน ${max} ตัว`,
+  urlLabel: 'URL ปลายทาง',
+  urlHelp: 'หน้าเว็บที่โฆษณาพาไป — worker พิมพ์ URL นี้ในหน้าสร้างโฆษณา (TikTok อาจต่อพารามิเตอร์ท้าย URL เอง)',
+  urlPlaceholder: 'https://shop.example.com/landing',
+  adTextsNote: 'ข้อความโฆษณา — ซ่อนเมื่อปลายทางเป็นเว็บไซต์ (ยอดขาย): โฆษณาใช้ข้อความของโพสต์',
+  adTextsCleared: (n: number) => `ข้อความโฆษณา ${n} ข้อความของ template นี้จะถูกล้างเมื่อบันทึก`,
+  addOnNote: 'Add-On เชิงโต้ตอบ — ซ่อนเมื่อปลายทางเป็นเว็บไซต์ (ยอดขาย)',
+  addOnCleared: 'template นี้ตั้งบัตรดิสเพลย์ไว้ — จะถูกเอาออกเมื่อบันทึก',
+  modeHelp: 'ใช้กับ ad group แบบ Sales ที่เลือกตำแหน่ง "เว็บไซต์"'
 } as const
 
 /** the page chrome of the Website URL variant (mock "ล้อ BO จริง") */
@@ -1472,9 +1573,10 @@ const URL_TEXT = {
   pdRemove: 'ลบข้อความนี้'
 } as const
 
-const destinationModeHelp = computed(() =>
-  isUrl.value ? URL_TEXT.modeHelp.url : URL_TEXT.modeHelp.instantPage
-)
+const destinationModeHelp = computed(() => {
+  if (isWebsiteUrl.value) return WEBSITE_TEXT.modeHelp
+  return isUrl.value ? URL_TEXT.modeHelp.url : URL_TEXT.modeHelp.instantPage
+})
 
 /** the text typed into the product-details input, and why the last add was refused */
 const pdDraft = ref('')
@@ -1581,6 +1683,15 @@ function onAdTextsUpdate(next: string[] | null) {
 const HTTP_URL_RE = /^https?:\/\//i
 
 /** api-contract §2.2 — the landing URL must parse **and** use `https:` (`ต้องเป็น URL ที่ขึ้นต้นด้วย https://`) */
+function isHttpUrl(value: string): boolean {
+  if (!HTTP_URL_RE.test(value)) return false
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
 function isHttpsUrl(value: string): boolean {
   try {
     return new URL(value).protocol === 'https:'
@@ -1610,6 +1721,8 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       }),
       destination: z.object({
         mode: z.string().min(1, 'Destination is required'),
+        // FEAT-108 — validated in the refinement below, and only for the Sales Website mode
+        url: z.string().trim(),
         page: z.object({
           selection: z.string().min(1, 'Page selection is required'),
           buttonText: z.string().trim().max(
@@ -1659,12 +1772,25 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       productDetails: z.object({
         clearSuggested: z.boolean(),
         items: z.array(z.string())
+      }),
+      // FEAT-108 v1.5 — plain booleans, nothing to refuse client-side (a checkbox cannot be invalid)
+      creativeOptimizations: z.object({
+        imageQuality: z.boolean(),
+        resize: z.boolean()
+      }),
+      addOnOptimizations: z.object({
+        productOverlay: z.boolean(),
+        ctaOptimization: z.boolean(),
+        adCard: z.boolean()
       })
     })
   }).superRefine((data, ctx) => {
     // FEAT-104 — a Website URL template has no instant page and no ad texts (both are not sent): only the
     // display-card rule (decision 6) and the product-details limits apply to its destination-specific part
     const url = data.config.destination.mode === DESTINATION_URL
+    // FEAT-108 — the Sales Website mode: no instant page, no ad texts, no add-on and no product details (all are
+    // not sent / sent empty), but a destination URL of its own
+    const website = data.config.destination.mode === DESTINATION_WEBSITE_URL
     // the Spark code is required whenever the input is on screen (create, legacy template, or "Change code")
     if (requireCode && data.config.identity.post.code === '') {
       ctx.addIssue({
@@ -1677,7 +1803,7 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
     // the new instant page needs a button text and an https landing URL (api-contract §2.2) — but only in text
     // mode (api-contract v3 §7.4): the image mode's button carries no text, so an empty `buttonText` there is
     // valid and must not block submit.
-    if (!url && data.config.destination.page.buttonMode === 'text' && data.config.destination.page.buttonText === '') {
+    if (!url && !website && data.config.destination.page.buttonMode === 'text' && data.config.destination.page.buttonText === '') {
       ctx.addIssue({
         code: 'custom',
         path: ['config', 'destination', 'page', 'buttonText'],
@@ -1685,7 +1811,20 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       })
     }
 
-    const pageUrl = url ? null : data.config.destination.page.url
+    // FEAT-108 — the Website URL: required, ≤ the API's limit, http(s) (the API's own sentences)
+    if (website) {
+      const websiteUrl = data.config.destination.url
+      const urlPath = ['config', 'destination', 'url']
+      if (websiteUrl === '') {
+        ctx.addIssue({ code: 'custom', path: urlPath, message: WEBSITE_TEXT.urlRequired })
+      } else if (websiteUrl.length > max.urlMaxLength) {
+        ctx.addIssue({ code: 'custom', path: urlPath, message: WEBSITE_TEXT.urlTooLong(max.urlMaxLength) })
+      } else if (!isHttpUrl(websiteUrl)) {
+        ctx.addIssue({ code: 'custom', path: urlPath, message: WEBSITE_TEXT.urlFormat })
+      }
+    }
+
+    const pageUrl = url || website ? null : data.config.destination.page.url
     if (pageUrl === null) {
       // FEAT-104 — Website URL: the link comes from the pixel chosen per advertiser (decision 17)
     } else if (pageUrl === '') {
@@ -1705,7 +1844,7 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
     // FEAT-054 — the radio is on "รูปภาพ" but nothing was picked yet; `buttonImageId` is not a `UFormField`
     // (same shape as `config.addOn.imageId` below), so this only blocks the submit — the message itself is
     // rendered under the picker by `buttonImageError`.
-    if (!url && data.config.destination.page.buttonMode === 'image' && data.config.destination.page.buttonImageId === '') {
+    if (!url && !website && data.config.destination.page.buttonMode === 'image' && data.config.destination.page.buttonImageId === '') {
       ctx.addIssue({
         code: 'custom',
         path: ['config', 'destination', 'page', 'buttonImageId'],
@@ -1724,9 +1863,10 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
     // FEAT-061 — the tag input already refuses these; zod is the backstop
     // 2026-10-21 — `[]` is no longer valid: TikTok needs at least one ad text (1..`adTextsMax`)
     // FEAT-104 — a Website URL template always sends `adTexts: []` (decision 14), so nothing to check there
-    const adTexts = url ? [] : data.config.adTexts
+    // FEAT-108 — the Sales Website mode sends `[]` too (the ad uses the post's text, decision W12)
+    const adTexts = url || website ? [] : data.config.adTexts
     const adTextsPath = ['config', 'adTexts']
-    if (!url && adTexts.length === 0) {
+    if (!url && !website && adTexts.length === 0) {
       ctx.addIssue({ code: 'custom', path: adTextsPath, message: AD_TEXT_MESSAGES.required })
     }
     if (adTexts.length > max.adTextsMax) {
@@ -1779,8 +1919,8 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       ctx.addIssue({ code: 'custom', path: ['config', 'addOn'], message: URL_MESSAGES.addOn })
     }
 
-    // FEAT-104 — product details (url only): ≤ max items, each trimmed 1..max characters, no duplicates
-    if (url) {
+    // FEAT-104 / W20 — product details (url and websiteUrl): ≤ max items, each trimmed 1..max characters, no duplicates
+    if (url || website) {
       const items = data.config.productDetails.items
       const itemsPath = ['config', 'productDetails', 'items']
       if (items.length > max.productDetailsMaxItems) {
@@ -1797,7 +1937,8 @@ function makeSchema(max: Required<AdTemplateLimits>, requireCode: boolean) {
       }
     }
 
-    if (!url && data.config.addOn.enabled) {
+    // FEAT-108 — the Sales Website mode sends `addOn: null` whatever the switch still holds (not refused, W14)
+    if (!url && !website && data.config.addOn.enabled) {
       if (data.config.addOn.imageId === '') {
         ctx.addIssue({
           code: 'custom',
@@ -1906,10 +2047,13 @@ function configFromState(): AdConfigRequest {
   // is exactly what it was (no `productDetails` key). `addOn` follows the switch in both variants — for `url` the
   // client refuses a non-null one before it is sent, and the API's 400 lands in `adt-addon-url-conflict`.
   const url = c.destination.mode === DESTINATION_URL
-  const productDetails: AdProductDetails = {
-    clearSuggested: c.productDetails.clearSuggested,
-    items: c.productDetails.items.map(item => item.trim())
-  }
+  // FEAT-108 — Sales Website: `{ mode: 'websiteUrl', url }`, `adTexts: []`, `addOn: null`; W20 (v1.4): `productDetails`
+  // travels like on `url`
+  const website = c.destination.mode === DESTINATION_WEBSITE_URL
+  const productDetails = productDetailsForBody(c.destination.mode, c.productDetails)
+  // FEAT-108 v1.5 (W22) — all members of both objects on `websiteUrl`, no key at all on `url` / `instantPage`
+  const creativeOptimizations = creativeOptimizationsForBody(c.destination.mode, c.creativeOptimizations)
+  const addOnOptimizations = addOnOptimizationsForBody(c.destination.mode, c.addOnOptimizations)
 
   return {
     adNamePrefix: prefix === '' ? null : prefix,
@@ -1920,7 +2064,9 @@ function configFromState(): AdConfigRequest {
     },
     destination: url
       ? { mode: DESTINATION_URL }
-      : { mode: c.destination.mode as 'instantPage', page },
+      : website
+        ? { mode: DESTINATION_WEBSITE_URL, url: c.destination.url.trim() }
+        : { mode: c.destination.mode as 'instantPage', page },
     allowOnTiktokPlatforms: radioToTri(c.allowOnTiktokPlatforms),
     cta,
     tracking: {
@@ -1928,9 +2074,11 @@ function configFromState(): AdConfigRequest {
       clickUrl: clickUrl === '' ? null : clickUrl
     },
     utm,
-    addOn,
-    adTexts: url ? [] : adTexts,
-    ...(url ? { productDetails } : {})
+    addOn: website ? null : addOn,
+    adTexts: url || website ? [] : adTexts,
+    ...(productDetails ? { productDetails } : {}),
+    ...(creativeOptimizations ? { creativeOptimizations } : {}),
+    ...(addOnOptimizations ? { addOnOptimizations } : {})
   }
 }
 
@@ -1965,7 +2113,7 @@ function deepEqual(a: unknown, b: unknown): boolean {
 /** the 8 top-level `config` keys, in `CONFIG_KEYS` order (FEAT-050 api-contract.md v1 §1 rule 5) */
 const CONFIG_KEYS = [
   'adNamePrefix', 'identity', 'destination', 'allowOnTiktokPlatforms', 'cta', 'tracking', 'utm', 'addOn',
-  'adTexts', 'productDetails'
+  'adTexts', 'productDetails', 'creativeOptimizations', 'addOnOptimizations'
 ] as const satisfies readonly (keyof AdConfig)[]
 
 /**
@@ -2000,10 +2148,13 @@ function diffBaseFrom(original: AdTemplate): Partial<AdConfigRequest> {
             : page
         }
       : config.destination,
-    // FEAT-104 — a stored `url` row without the block reads as the API's default (what the form builds then)
-    productDetails: destinationOfConfig(config) === DESTINATION_URL
-      ? (config.productDetails ?? { clearSuggested: false, items: [] })
-      : config.productDetails,
+    // FEAT-104 / W20 — a stored `url` or `websiteUrl` row without the block reads as the API's default (what the
+    // form builds then); an Instant Page row has none
+    productDetails: storedProductDetails(config),
+    // FEAT-108 v1.5 — a stored `websiteUrl` row without the keys reads as all `false` (what the form builds then:
+    // a rename-only save sends nothing); every other mode has none
+    creativeOptimizations: storedCreativeOptimizations(config),
+    addOnOptimizations: storedAddOnOptimizations(config),
     utm: utmBodyOf(config.utm),
     addOn: config.addOn ?? null,
     // FEAT-061 — a **missing** `adTexts` counts as `[]` (what `configFromState()` builds while the input is
@@ -2075,6 +2226,8 @@ const FIELD_NAMES: ReadonlySet<string> = new Set([
   'config.identity.mode', 'config.identity.source',
   'config.identity.post.selection', 'config.identity.post.code',
   'config.destination.mode',
+  // FEAT-108 — the Sales Website URL (a field of its own: not folded onto the mode)
+  'config.destination.url',
   'config.destination.page.selection',
   'config.destination.page.buttonText', 'config.destination.page.url',
   'config.destination.page.tone', 'config.destination.page.language',
@@ -2086,7 +2239,9 @@ const FIELD_NAMES: ReadonlySet<string> = new Set([
   'config.utm.prefix', 'config.utm.source', 'config.utm.medium', 'config.utm.campaign',
   'config.addOn.zoomClicks', 'config.addOn.displaySeconds',
   // FEAT-104 — `items.<i>` folds onto the list, `config.productDetails` itself onto the list too (ISSUE_FOLD)
-  'config.productDetails.clearSuggested', 'config.productDetails.items'
+  'config.productDetails.clearSuggested', 'config.productDetails.items',
+  // FEAT-108 v1.5 — the two groups: a 400 at the key or at one member lands under the group (ISSUE_FOLD)
+  'config.creativeOptimizations', 'config.addOnOptimizations'
 ])
 
 /**
@@ -2934,7 +3089,31 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
               </p>
             </UFormField>
 
-            <template v-if="!isUrl">
+            <!--
+              FEAT-108 — Sales Website: the destination URL of the ad (the worker types it on the ad page). Required,
+              http(s), ≤ `limits.urlMaxLength`; the API's 400 at `config.destination.url` lands here.
+            -->
+            <UFormField
+              v-if="isWebsiteUrl"
+              :label="WEBSITE_TEXT.urlLabel"
+              name="config.destination.url"
+              required
+              :help="WEBSITE_TEXT.urlHelp"
+              :error="serverErrors['config.destination.url']"
+              class="xl:col-span-2"
+            >
+              <UInput
+                v-model="state.config.destination.url"
+                type="url"
+                :placeholder="WEBSITE_TEXT.urlPlaceholder"
+                :disabled="submitting"
+                class="w-full"
+                data-testid="adt-form-destination-url"
+              />
+            </UFormField>
+
+            <!-- the Instant Page fields exist in neither Website mode (Lead `isUrl`, Sales `isWebsiteUrl`) -->
+            <template v-if="!isUrl && !isWebsiteUrl">
               <!-- the destination is fixed (`create`); only its label comes from `/options` -->
               <UFormField
                 label="Instant page"
@@ -3190,6 +3369,34 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
           </p>
         </section>
 
+        <!--
+          FEAT-108 — Sales Website: no ad-texts section either (decision W12), one short explanation instead. The
+          texts a template carried are sent as `[]` (the note says so); the API's 400 at `config.adTexts` shows here.
+        -->
+        <section v-else-if="isWebsiteUrl" class="space-y-2 border-t border-default pt-4">
+          <p
+            class="rounded-md border border-default bg-elevated/50 px-3 py-2 text-sm text-muted"
+            data-testid="adt-website-adtexts-note"
+          >
+            {{ WEBSITE_TEXT.adTextsNote }}
+          </p>
+          <p
+            v-if="state.config.adTexts.length > 0"
+            class="text-xs text-warning"
+            data-testid="adt-website-adtexts-cleared-note"
+          >
+            {{ WEBSITE_TEXT.adTextsCleared(state.config.adTexts.length) }}
+          </p>
+          <p
+            v-if="serverErrors['config.adTexts']"
+            class="text-sm break-words text-error"
+            role="alert"
+            data-testid="adt-website-adtexts-error"
+          >
+            {{ serverErrors['config.adTexts'] }}
+          </p>
+        </section>
+
         <!-- 5. FEAT-061 — ad texts of the Smart+ ad page ("ข้อความ (n/5)") -->
         <section v-else class="border-t border-default pt-4">
           <h3 class="text-sm font-semibold text-highlighted">
@@ -3401,6 +3608,31 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
           </UAlert>
         </section>
 
+        <!-- FEAT-108 — Sales Website: no Add-On section; a stored display card is sent as `addOn: null` -->
+        <section v-else-if="isWebsiteUrl" class="space-y-2 border-t border-default pt-4">
+          <p
+            class="rounded-md border border-default bg-elevated/50 px-3 py-2 text-sm text-muted"
+            data-testid="adt-website-addon-note"
+          >
+            {{ WEBSITE_TEXT.addOnNote }}
+          </p>
+          <p
+            v-if="state.config.addOn.enabled"
+            class="text-xs text-warning"
+            data-testid="adt-website-addon-cleared-note"
+          >
+            {{ WEBSITE_TEXT.addOnCleared }}
+          </p>
+          <p
+            v-if="addOnSectionError"
+            class="text-sm break-words text-error"
+            role="alert"
+            data-testid="adt-website-addon-error"
+          >
+            {{ addOnSectionError }}
+          </p>
+        </section>
+
         <!--
           7. FEAT-050 — the interactive add-on (display card). Collapsible like TikTok's four sections: collapsed
           with the `Default` badge while there is no add-on, auto-expanded by `expandSectionsOf` on a 400.
@@ -3564,7 +3796,7 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
           and the admin's own list (add / remove one at a time, counter, limits from `options.limits`)
         -->
         <section
-          v-if="isUrl"
+          v-if="isProductDetails"
           class="grid gap-4 border-t border-default pt-4 xl:grid-cols-2"
           data-testid="adt-sec-product-details"
         >
@@ -3638,6 +3870,61 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
               </div>
             </div>
           </UFormField>
+        </section>
+
+        <!--
+          FEAT-108 v1.5 (W22) — Sales Website only: which of TikTok's automatic optimisations the system turns ON on the
+          ad page (everything unticked is turned off). Default all unticked; not sent with `url` / `instantPage`.
+        -->
+        <section
+          v-if="isWebsiteUrl"
+          class="space-y-4 border-t border-default pt-4"
+          data-testid="adt-sec-optimizations"
+        >
+          <h3 class="text-sm font-semibold text-highlighted">
+            {{ OPTIMIZATION_TEXT.heading }}
+          </h3>
+          <p class="text-xs text-muted" data-testid="adt-optimizations-help">
+            {{ OPTIMIZATION_TEXT.help }}
+          </p>
+          <div class="grid gap-4 md:grid-cols-2">
+            <UFormField
+              name="config.creativeOptimizations"
+              :error="serverErrors['config.creativeOptimizations']"
+            >
+              <fieldset class="min-w-0 space-y-2" data-testid="adt-optimizations-creative">
+                <legend class="mb-2 text-sm font-medium text-highlighted">
+                  {{ OPTIMIZATION_TEXT.creativeGroup }}
+                </legend>
+                <UCheckbox
+                  v-for="item in creativeOptimizationItems"
+                  :key="item.key"
+                  v-model="state.config.creativeOptimizations[item.key]"
+                  :label="item.label"
+                  :disabled="submitting"
+                  :data-testid="`adt-form-creative-opt-${item.key}`"
+                />
+              </fieldset>
+            </UFormField>
+            <UFormField
+              name="config.addOnOptimizations"
+              :error="serverErrors['config.addOnOptimizations']"
+            >
+              <fieldset class="min-w-0 space-y-2" data-testid="adt-optimizations-addon">
+                <legend class="mb-2 text-sm font-medium text-highlighted">
+                  {{ OPTIMIZATION_TEXT.addOnGroup }}
+                </legend>
+                <UCheckbox
+                  v-for="item in addOnOptimizationItems"
+                  :key="item.key"
+                  v-model="state.config.addOnOptimizations[item.key]"
+                  :label="item.label"
+                  :disabled="submitting"
+                  :data-testid="`adt-form-addon-opt-${item.key}`"
+                />
+              </fieldset>
+            </UFormField>
+          </div>
         </section>
 
         <!-- 8. third-party tracking -->

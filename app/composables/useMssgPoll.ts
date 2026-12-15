@@ -14,10 +14,19 @@
  */
 import type { MssgAccountView } from '#shared/types/mssg-accounts'
 
-interface Loop {
+interface Loop<T> {
   timer: ReturnType<typeof setInterval>
   inFlight: boolean
   deadline: number
+  /** FEAT-107 R4 — set by the first answer that showed the job over without its outcome (`awaitOutcome`) */
+  outcome?: { until: number, onExpiry: 'timeout' | 'end' }
+  last?: T
+}
+
+/** FEAT-107 R4 — see `MssgPollHandlers.awaitOutcome` */
+export interface PollOutcomeWait {
+  maxMs: number
+  onExpiry: 'timeout' | 'end'
 }
 
 export interface MssgPollHandlers<T = MssgAccountView> {
@@ -33,11 +42,19 @@ export interface MssgPollHandlers<T = MssgAccountView> {
   onTimeout?: (id: string) => void
   /** FEAT-101 — keep following after this answer? Default: the account rule `mssgNeedsPoll` */
   needsPoll?: (view: T) => boolean
+  /**
+   * FEAT-107 R4 — asked when `needsPoll` is false: the job is over, but its outcome may not be in the view yet (an API
+   * that writes a failure a moment after the job turned terminal). `null` = it is, the loop ends with `onEnd` as before.
+   * Otherwise the loop keeps reading for at most `maxMs` from the first such answer (the 15 min deadline still applies);
+   * when that passes it ends like the deadline (`timeout`: `timedOut` + `onTimeout`) or with `onEnd` and the last
+   * answer (`end`). Without this handler nothing changes.
+   */
+  awaitOutcome?: (view: T) => PollOutcomeWait | null
 }
 
 export function useMssgPoll<T = MssgAccountView>(handlers: MssgPollHandlers<T>) {
   const needsPoll = handlers.needsPoll ?? ((view: T) => mssgNeedsPoll(view as unknown as MssgAccountView))
-  const loops = new Map<string, Loop>()
+  const loops = new Map<string, Loop<T>>()
   /** ids with a running loop (reactive copy of `loops`' keys, for data attributes and the UI) */
   const polling = ref<string[]>([])
   /** ids whose loop hit the deadline */
@@ -58,24 +75,50 @@ export function useMssgPoll<T = MssgAccountView>(handlers: MssgPollHandlers<T>) 
     for (const id of [...loops.keys()]) stop(id)
   }
 
+  function timeOut(id: string) {
+    stop(id)
+    if (!timedOut.value.includes(id)) timedOut.value = [...timedOut.value, id]
+    handlers.onTimeout?.(id)
+  }
+
+  /** the R4 wait ran out: `true` when the loop ended here */
+  function outcomeExpired(id: string, loop: Loop<T>): boolean {
+    if (!loop.outcome || Date.now() < loop.outcome.until) return false
+    if (loop.outcome.onExpiry === 'end' && loop.last !== undefined) {
+      stop(id)
+      handlers.onEnd?.(loop.last)
+    } else {
+      timeOut(id)
+    }
+    return true
+  }
+
   async function tick(id: string) {
     const loop = loops.get(id)
     if (!loop) return
     if (Date.now() >= loop.deadline) {
-      stop(id)
-      if (!timedOut.value.includes(id)) timedOut.value = [...timedOut.value, id]
-      handlers.onTimeout?.(id)
+      timeOut(id)
       return
     }
     if (loop.inFlight) return
+    if (outcomeExpired(id, loop)) return // also when the reads keep failing meanwhile
     loop.inFlight = true
     try {
       const view = await handlers.read(id)
       if (loops.get(id) !== loop) return // stopped meanwhile (page left, area switched, unlinked)
       handlers.onUpdate(view)
-      if (!needsPoll(view)) {
-        stop(id)
-        handlers.onEnd?.(view)
+      loop.last = view
+      if (needsPoll(view)) {
+        loop.outcome = undefined // a job is open (again)
+      } else {
+        const wait = handlers.awaitOutcome?.(view) ?? null
+        if (!wait) {
+          stop(id)
+          handlers.onEnd?.(view)
+        } else {
+          loop.outcome ??= { until: Date.now() + wait.maxMs, onExpiry: wait.onExpiry }
+          outcomeExpired(id, loop)
+        }
       }
     } catch (e) {
       const status = (e as { statusCode?: number, response?: { status?: number } }).response?.status
