@@ -9,6 +9,7 @@ import type { FetchError } from 'ofetch'
 import type {
   FouralinkAccountStatus,
   FouralinkAccountView,
+  FouralinkCreateBody,
   FouralinkErrorBody,
   FouralinkErrorCode,
   FouralinkEvent,
@@ -111,6 +112,7 @@ export const FOURALINK_CONFLICT_TEXT: Record<string, string> = {
 
 /** FEAT-109 §0: a 400 raised after zod carries a stable `reason` (the API's `message` is not shown when the reason is known) */
 export const FOURALINK_VALIDATION_REASON_TEXT: Record<string, string> = {
+  trackingDisabled: 'ตอนนี้ยังไม่เปิดใช้งาน tracking domain โหลดสถานะใหม่ให้แล้ว กด "สร้างลิงก์" อีกครั้ง',
   trackingDomainNotListed: 'โดเมนนี้ไม่อยู่ในรายการให้เลือกแล้ว (อาจถูกซ่อน) โหลดรายการใหม่ให้แล้ว เลือกโดเมนอีกครั้ง',
   noTrackingDomainOnRow: 'ลิงก์นี้สร้างก่อนมี tracking domain จึงสร้างปุ่มแรกให้ไม่ได้',
   customJsTooLong: 'Custom JS ยาวเกิน 8,192 ตัวอักษร (ขึ้นบรรทัดนับเป็น 2) บันทึกไม่ได้'
@@ -599,6 +601,26 @@ export function fouralinkClickButtons(view: Pick<FouralinkLinkView, 'trackingDom
 
 export function fouralinkClickButtonsText(n: number): string {
   return `/click ${n} ปุ่ม`
+}
+
+/**
+ * Addition B: the create body. While the switch is off the keys `trackingDomain` and `buttonText` must not be there at
+ * all (the API answers 400 `trackingDisabled` for either, `null` included); while on both are always sent (AC-26).
+ */
+export function fouralinkCreateBody(input: {
+  workspaceId: string
+  alias?: string | null
+  trackingOn: boolean
+  trackingDomain?: string
+  buttonText?: string | null
+}): FouralinkCreateBody {
+  const body: FouralinkCreateBody = { workspaceId: input.workspaceId }
+  if (input.trackingOn) {
+    body.trackingDomain = input.trackingDomain ?? ''
+    body.buttonText = input.buttonText ?? null
+  }
+  if (input.alias) body.alias = input.alias
+  return body
 }
 
 /** A8: the last domain an admin chose is kept in this browser, one key per admin id */

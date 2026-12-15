@@ -66,7 +66,15 @@ export const TRACKING_DOMAINS_TEXT = {
   templateSave: 'บันทึก',
   templateSaved: 'บันทึกแม่แบบแล้ว',
   templateSaveFailed: 'บันทึกแม่แบบไม่สำเร็จ',
-  templateUnchanged: 'ยังไม่มีอะไรเปลี่ยน'
+  templateUnchanged: 'ยังไม่มีอะไรเปลี่ยน',
+  // Addition B — feature switch
+  enabledLabel: 'เปิดใช้งาน tracking domain ในการสร้างลิงก์ 4alink',
+  enabledOffNote: 'ยังไม่เปิดใช้งาน — หน้าสร้างลิงก์ 4alink ยังทำงานแบบเดิม',
+  enabledNotReady: 'เปิดใช้งานไม่ได้ — ต้องบันทึก template และมีโดเมนที่ไม่ซ่อนอย่างน้อย 1 รายการก่อน',
+  enabledLoadFailed: 'โหลดสถานะการเปิดใช้งานไม่สำเร็จ',
+  enabledSaveFailed: 'บันทึกการตั้งค่าไม่สำเร็จ',
+  enabledOnDone: 'เปิดใช้งาน tracking domain แล้ว',
+  enabledOffDone: 'ปิดใช้งาน tracking domain แล้ว'
 } as const
 
 /** 400 `reason` of `PUT /settings/voluum-tracking-script` → Thai (spec "Settings → Section 2") */
@@ -75,6 +83,23 @@ export const VOLUUM_TEMPLATE_REASON_TEXT: Record<string, string> = {
   templateNoDomain: 'ต้องมี {{domain}} อย่างน้อยหนึ่งจุด',
   templateNoLoader: 'ไม่พบ /g/.js ในสคริปต์',
   voluumTemplateNotRecognised: 'ระบบไม่รู้จักสคริปต์รูปแบบนี้ ยังบันทึกไม่ได้'
+}
+
+/**
+ * Addition B (§10.4): the switch as the 4alink links page reads it from `GET /tracking-domains`. Anything but a literal
+ * `true` (key missing, failed call, no response) is off — the page then looks and works as FEAT-107.
+ */
+export function trackingEnabledOf(res: { enabled?: unknown } | null | undefined): boolean {
+  return res?.enabled === true
+}
+
+/**
+ * Addition C: the Settings tab "Tracking domains" is in the tab bar only for a GOD and only while the switch is on.
+ * The switch value is whatever the last successful read / write said; a failed or unanswered read never turns it on.
+ * (The page route and `god-only` do not depend on this — the tab is only the way in from the UI.)
+ */
+export function trackingTabShown(isGod: boolean, switchEnabled: unknown): boolean {
+  return isGod === true && switchEnabled === true
 }
 
 /** trim + lower-case, as the API stores it */
@@ -131,7 +156,8 @@ export function trackingDomainFailure(e: unknown, fallback: string): TrackingDom
   const body = err.data ?? undefined
   const reason = body?.reason ?? (status ? String(status) : 'network')
   let message: string | undefined
-  if (status === 409 && body?.reason === 'duplicate') message = TRACKING_DOMAINS_TEXT.duplicate
+  if (status === 409 && body?.reason === 'notReady') message = TRACKING_DOMAINS_TEXT.enabledNotReady
+  else if (status === 409 && body?.reason === 'duplicate') message = TRACKING_DOMAINS_TEXT.duplicate
   else if (status === 409 && body?.reason === 'inUse') message = trackingDomainInUseText(body.linksCount)
   else if (status === 400 && body?.reason && VOLUUM_TEMPLATE_REASON_TEXT[body.reason]) message = VOLUUM_TEMPLATE_REASON_TEXT[body.reason]
   else if (status === 400 && body?.issues?.some(i => i.path === 'domain')) message = TRACKING_DOMAINS_TEXT.invalidDomain

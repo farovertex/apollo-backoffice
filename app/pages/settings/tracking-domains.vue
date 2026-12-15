@@ -17,12 +17,24 @@
  * `PUT`; the state line (`st-td-template-status[data-state=unset|saved]`); a refusal shows its text by `reason`
  * (`st-td-template-error[data-reason]`). Over 8,000 is not blocked on the client: the API answers `templateTooLong`.
  *
+ * Addition B (feature switch, contract v1.2 §10): a switch at the top (`st-td-enabled[data-enabled]`) reads
+ * `GET /settings/fouralink-tracking` and writes `PUT /settings/fouralink-tracking { enabled }`, one request per toggle.
+ * While off a note (`st-td-disabled-note`) says the links page still works the old way. A refused turn-on (409
+ * `notReady`) shows its fixed text in `st-td-enabled-error` and the switch stays off. Both sections below work in both
+ * states (a GOD prepares them while it is off).
+ *
+ * Addition C: the tab for this page is in the Settings tab bar only while the switch is on; this page reports every
+ * confirmed read / write of the switch to `useTrackingTabSwitch().set()` so the tab bar follows without a reload. A
+ * refused turn-on (409) or a failed call reports nothing. The route itself is reachable by URL in both states.
+ *
  * Every request through `useApi()` (`/backend` proxy), every write with `retry: 0`.
  */
 import type { ModalProps } from '@nuxt/ui'
 import type {
   TrackingDomainCreateBody,
   TrackingDomainPatchBody,
+  FouralinkTrackingSettingBody,
+  FouralinkTrackingSettingView,
   TrackingDomainsResponse,
   TrackingDomainView,
   VoluumTrackingScriptBody,
@@ -36,6 +48,8 @@ useSeoMeta({ title: 'Tracking domains' })
 const T = TRACKING_DOMAINS_TEXT
 const api = useApi()
 const toast = useToast()
+// Addition C: the Settings tab bar follows the switch through this shared state
+const tabSwitch = useTrackingTabSwitch()
 
 // ── section 1: domains ──────────────────────────────────────────────────────────────────────────────────────────────
 type PageState = 'loading' | 'ready' | 'error'
@@ -303,13 +317,58 @@ async function saveTemplate() {
   }
 }
 
+// ── Addition B: the feature switch ──────────────────────────────────────────────────────────────────────────────────
+const switchState = ref<'loading' | 'ready' | 'error'>('loading')
+const switchOn = ref(false)
+const switchSaving = ref(false)
+const switchError = ref<{ message: string, reason: string } | null>(null)
+let switchSession = 0
+
+async function loadSwitch() {
+  const s = ++switchSession
+  switchState.value = 'loading'
+  try {
+    const res = await api<FouralinkTrackingSettingView>('/settings/fouralink-tracking', { retry: 0 })
+    if (s !== switchSession) return
+    switchOn.value = res.enabled === true
+    switchState.value = 'ready'
+    tabSwitch.set(switchOn.value)
+  } catch {
+    if (s !== switchSession) return
+    switchState.value = 'error'
+  }
+}
+
+async function onSwitch(value: boolean | 'indeterminate') {
+  if (switchSaving.value || switchState.value !== 'ready') return
+  const enabled = value === true
+  if (enabled === switchOn.value) return
+  switchSaving.value = true
+  switchError.value = null
+  try {
+    const body: FouralinkTrackingSettingBody = { enabled }
+    const res = await api<FouralinkTrackingSettingView>('/settings/fouralink-tracking', { method: 'PUT', body, retry: 0 })
+    switchOn.value = res.enabled === true
+    tabSwitch.set(switchOn.value)
+    toast.add({ title: switchOn.value ? T.enabledOnDone : T.enabledOffDone, icon: 'i-lucide-check', color: 'success' })
+  } catch (e) {
+    // a refused turn-on leaves the switch where it was (off)
+    const f = trackingDomainFailure(e, T.enabledSaveFailed)
+    switchError.value = { message: f.message, reason: f.reason }
+  } finally {
+    switchSaving.value = false
+  }
+}
+
 onMounted(() => {
+  void loadSwitch()
   void load()
   void loadTemplate()
 })
 onUnmounted(() => {
   session++
   templateSession++
+  switchSession++
 })
 
 const TH = 'px-3 py-2 font-medium whitespace-nowrap'
@@ -323,6 +382,56 @@ const TH = 'px-3 py-2 font-medium whitespace-nowrap'
     :data-count="domains.length"
     :data-template-state="templateState === 'ready' ? templateStatus.state : templateState"
   >
+    <!-- Addition B: feature switch (off by default) -->
+    <section class="flex flex-col gap-3" data-testid="st-td-switch-section" :data-state="switchState">
+      <UPageCard variant="subtle" :ui="{ container: 'min-w-0', wrapper: 'min-w-0' }">
+        <USwitch
+          :model-value="switchOn"
+          :label="T.enabledLabel"
+          :loading="switchSaving || switchState === 'loading'"
+          :disabled="switchSaving || switchState !== 'ready'"
+          :ui="{ label: 'break-words font-medium text-highlighted' }"
+          data-testid="st-td-enabled"
+          :data-enabled="switchOn ? 'true' : 'false'"
+          @update:model-value="onSwitch"
+        />
+        <p v-if="switchState === 'ready' && !switchOn" class="text-sm text-muted" data-testid="st-td-disabled-note">
+          {{ T.enabledOffNote }}
+        </p>
+        <UAlert
+          v-if="switchError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="switchError.message"
+          role="alert"
+          data-testid="st-td-enabled-error"
+          :data-reason="switchError.reason"
+        />
+        <UAlert
+          v-if="switchState === 'error'"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :title="T.enabledLoadFailed"
+          role="alert"
+          data-testid="st-td-enabled-load-error"
+        >
+          <template #actions>
+            <UButton
+              :label="T.retry"
+              icon="i-lucide-refresh-cw"
+              color="error"
+              variant="solid"
+              size="xs"
+              data-testid="st-td-enabled-retry"
+              @click="loadSwitch()"
+            />
+          </template>
+        </UAlert>
+      </UPageCard>
+    </section>
+
     <!-- section 1: domains -->
     <section class="flex flex-col gap-4">
       <UPageCard

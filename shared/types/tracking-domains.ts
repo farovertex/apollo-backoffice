@@ -32,6 +32,20 @@ export interface TrackingDomainsResponse {
   domains: TrackingDomainView[]
   /** a Voluum tracking script template is saved (§3) */
   templateReady: boolean
+  /** Addition B (§10.4): the feature switch; a missing key reads as off */
+  enabled?: boolean
+}
+
+/** Addition B (§10.2, §10.3): `GET` / `PUT /settings/fouralink-tracking` — GOD only */
+export interface FouralinkTrackingSettingView {
+  enabled: boolean
+  updatedAt: string | null
+  /** admin id */
+  updatedBy: string | null
+}
+
+export interface FouralinkTrackingSettingBody {
+  enabled: boolean
 }
 
 /** `POST /tracking-domains` */
@@ -71,8 +85,8 @@ export type VoluumTemplateRefusal
 /** error bodies of these routes (contract §0, §2) */
 export interface TrackingDomainErrorBody {
   error: string
-  /** 409 `duplicate` / `inUse`; 400 a refusal of §3 */
-  reason?: 'duplicate' | 'inUse' | VoluumTemplateRefusal | string
+  /** 409 `duplicate` / `inUse` / `notReady` (§10.3); 400 a refusal of §3 */
+  reason?: 'duplicate' | 'inUse' | 'notReady' | VoluumTemplateRefusal | string
   /** 409 `inUse` */
   linksCount?: number
   issues?: { path: string, message: string }[]

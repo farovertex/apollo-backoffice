@@ -39,7 +39,7 @@
  */
 import * as z from 'zod'
 import type { Form, FormSubmitEvent, ModalProps } from '@nuxt/ui'
-import type { FouralinkCreateBody, FouralinkLinkView, FouralinkRetryBody } from '#shared/types/fouralink'
+import type { FouralinkLinkView, FouralinkRetryBody } from '#shared/types/fouralink'
 import type { TrackingDomainsResponse, TrackingDomainView } from '#shared/types/tracking-domains'
 
 const props = defineProps<{
@@ -55,11 +55,15 @@ const props = defineProps<{
   blockedReason: string | null
   /** the page's 15 min follow-up of this row gave up */
   pollTimedOut: boolean
+  /** Addition B: the switch as the page read it from `GET /tracking-domains` (a failed read = off) */
+  trackingEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
   /** 202 of create / retry: the page upserts the view, follows its job and passes it back as `link` */
   requested: [view: FouralinkLinkView]
+  /** Addition B: the switch as `GET /tracking-domains` just answered it (the page keeps its own copy) */
+  trackingEnabled: [enabled: boolean]
 }>()
 
 const open = defineModel<boolean>('open', { default: false })
@@ -91,6 +95,15 @@ const mode = computed<Mode>(() => {
 const api = useApi()
 
 // ── tracking domains (create mode) ──────────────────────────────────────────────────────────────────────────────────
+/**
+ * Addition B: while the switch is off this modal is FEAT-107's (no domain, no button name, no Click URL, no plan box with
+ * FEAT-109 lines). `liveEnabled` is what this open's own read of `GET /tracking-domains` said (`null` = not answered:
+ * the page's copy decides, a failed read leaves it there); the answer also goes back to the page.
+ */
+const liveEnabled = ref<boolean | null>(null)
+const trackingOn = computed(() => liveEnabled.value ?? props.trackingEnabled === true)
+/** domain select + button name + Click URL are part of the form: create while on, or a retry of a row that has a domain */
+const showTracking = computed(() => mode.value === 'retryDomain' || (mode.value === 'create' && trackingOn.value))
 const domains = ref<TrackingDomainView[]>([])
 const templateReady = ref(false)
 const domainsState = ref<'idle' | 'loading' | 'error' | 'ready'>('idle')
@@ -106,6 +119,8 @@ async function loadDomains() {
     if (s !== domainsSeq) return
     domains.value = (res.domains ?? []).filter(d => !d.hidden)
     templateReady.value = res.templateReady === true
+    liveEnabled.value = trackingEnabledOf(res)
+    emit('trackingEnabled', liveEnabled.value)
     domainsState.value = 'ready'
     state.trackingDomain = fouralinkPickDomain(domains.value.map(d => d.domain), state.trackingDomain, fouralinkReadLastDomain(adminId.value))
   } catch (e) {
@@ -119,7 +134,7 @@ const domainItems = computed(() => domains.value.map(d => ({ label: d.domain, va
 
 /** AC-27: no domain to offer or no template saved (create mode only; a retry keeps its row's domain) */
 const unreadyReason = computed<'noDomain' | 'noTemplate' | 'both' | null>(() => {
-  if (mode.value !== 'create' || domainsState.value !== 'ready') return null
+  if (mode.value !== 'create' || !trackingOn.value || domainsState.value !== 'ready') return null
   const noDomain = domains.value.length === 0
   const noTemplate = !templateReady.value
   if (noDomain && noTemplate) return 'both'
@@ -155,7 +170,7 @@ const schema = z.object({
   trackingDomain: z.string(),
   buttonText: z.string().trim().max(60, V.buttonTooLong).refine(v => !hasControlChar(v), V.buttonControl)
 }).superRefine((v, ctx) => {
-  if (mode.value === 'create' && !v.trackingDomain) ctx.addIssue({ code: 'custom', path: ['trackingDomain'], message: V.domainRequired })
+  if (mode.value === 'create' && trackingOn.value && !v.trackingDomain) ctx.addIssue({ code: 'custom', path: ['trackingDomain'], message: V.domainRequired })
 })
 type Schema = z.output<typeof schema>
 
@@ -236,6 +251,7 @@ function reset() {
     state.alias = ''
     state.trackingDomain = ''
     state.buttonText = ''
+    liveEnabled.value = null
     void loadDomains()
   }
 }
@@ -336,7 +352,7 @@ const progressDetail = computed(() => fouralinkJobProgressText(props.link?.job))
 
 // ── submit ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 /** FEAT-109: the request was refused because the domain list / template changed meanwhile → read the list again */
-const DOMAIN_REASONS = new Set(['noTrackingDomain', 'voluumTemplateMissing', 'trackingDomainNotListed'])
+const DOMAIN_REASONS = new Set(['noTrackingDomain', 'voluumTemplateMissing', 'trackingDomainNotListed', 'trackingDisabled'])
 
 function showRequestError(e: unknown) {
   const failure = fouralinkFailure(e, boundRowId.value ? 'สั่งลองใหม่ไม่สำเร็จ' : 'สร้างลิงก์ไม่สำเร็จ')
@@ -387,10 +403,10 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
       if (mode.value === 'retryDomain') body.buttonText = buttonText
       view = await api<FouralinkLinkView>(`/fouralink-links/${encodeURIComponent(rowId)}/retry`, { method: 'POST', body, retry: 0 })
     } else {
-      const body: FouralinkCreateBody = { workspaceId: event.data.workspaceId, trackingDomain: event.data.trackingDomain, buttonText }
-      if (alias) body.alias = alias
+      const on = trackingOn.value
+      const body = fouralinkCreateBody({ workspaceId: event.data.workspaceId, alias, trackingOn: on, trackingDomain: event.data.trackingDomain, buttonText })
       view = await api<FouralinkLinkView>('/fouralink-links', { method: 'POST', body, retry: 0 })
-      rememberDomain(event.data.trackingDomain)
+      if (on) rememberDomain(event.data.trackingDomain)
     }
     boundRowId.value = view.id
     emit('requested', view)
@@ -409,7 +425,7 @@ async function onSubmit(event: FormSubmitEvent<Schema>) {
 
 const submitDisabled = computed(() => {
   if (props.blockedReason || requesting.value) return true
-  if (mode.value === 'create') return domainsState.value !== 'ready' || !!unreadyReason.value
+  if (mode.value === 'create' && trackingOn.value) return domainsState.value !== 'ready' || !!unreadyReason.value
   return false
 })
 const doneLink = computed(() => (phase.value === 'done' || phase.value === 'partial' ? props.link : null))
@@ -570,7 +586,7 @@ onUnmounted(() => {
 
         <!-- FEAT-109: tracking domain -->
         <UFormField
-          v-if="mode !== 'retryLegacy'"
+          v-if="showTracking"
           :label="V.domainLabel"
           name="trackingDomain"
           :required="mode === 'create'"
@@ -628,7 +644,7 @@ onUnmounted(() => {
 
         <!-- FEAT-109: first button -->
         <UFormField
-          v-if="mode !== 'retryLegacy'"
+          v-if="showTracking"
           name="buttonText"
           :error="serverErrors['buttonText']"
         >
@@ -654,7 +670,7 @@ onUnmounted(() => {
 
         <div
           class="flex flex-col gap-1.5 rounded-lg border border-default bg-elevated/40 px-4 py-3 text-sm"
-          data-testid="fl-create-plan"
+          :data-testid="mode === 'create' && !trackingOn ? 'fl-create-plan-legacy' : 'fl-create-plan'"
           :data-domain="planDomain"
         >
           <p class="font-semibold text-highlighted">
@@ -666,7 +682,7 @@ onUnmounted(() => {
           <p class="text-toned">
             {{ V.plan2 }}
           </p>
-          <template v-if="mode !== 'retryLegacy'">
+          <template v-if="showTracking">
             <p class="break-words text-toned">
               {{ V.plan3 }} <span class="font-mono text-highlighted">{{ planDomain || '—' }}</span>
             </p>

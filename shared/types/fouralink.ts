@@ -283,9 +283,9 @@ export interface FouralinkScriptResponse {
 export interface FouralinkCreateBody {
   workspaceId: string
   alias?: string | null
-  /** FEAT-109: required, one of `GET /tracking-domains` */
-  trackingDomain: string
-  /** FEAT-109: `null` / absent = no first button; else 1..60 characters */
+  /** FEAT-109: required while the switch is on (one of `GET /tracking-domains`); never sent while off (400 `trackingDisabled`) */
+  trackingDomain?: string
+  /** FEAT-109: `null` / absent = no first button; else 1..60 characters; never sent while off (400 `trackingDisabled`) */
   buttonText?: string | null
 }
 

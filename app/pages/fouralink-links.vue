@@ -27,10 +27,15 @@
  * Addition A2 (contract v1.3 §9): the list never carries `snapshot.customJs`, so opening the panel reads
  * `GET /fouralink-links/:id`; a later list answer keeps that text while the hash is unchanged (`fouralinkKeepCustomJs`).
  * "แก้ไข Custom JS" opens `FouralinkLinksCustomJsModal` (it sends the PUT); its 202 is followed like every other job.
+ * FEAT-109 Addition B (feature switch, off by default): the page reads `enabled` from `GET /tracking-domains` on mount
+ * (a failed call or a missing key = off) and passes it to the create modal, which re-reads it on every open and reports
+ * the answer back (`trackingEnabled`). Off = FEAT-107: no domain / button name / Click URL / plan lines in the create
+ * modal and none of them in the create body. The table needs no flag: its Voluum lines belong to a row's own domain.
  * FEAT-109: the create modal reads `GET /tracking-domains` itself; a create whose first button failed ends with a warning
  * toast (the job is `completed`, the row `ready`, `firstButtonFailed: true`).
  */
 import type { FouralinkAccountView, FouralinkLinkView, FouralinkLinksResponse, FouralinkRowAction } from '#shared/types/fouralink'
+import type { TrackingDomainsResponse } from '#shared/types/tracking-domains'
 import type { WorkspacesResponse } from '#shared/types/workspaces'
 
 useSeoMeta({ title: '4alink Links' })
@@ -444,7 +449,28 @@ function clearFilters() {
   workspaceFilter.value = ALL
 }
 
+// ── Addition B: the feature switch ──────────────────────────────────────────────────────────────────────────────────
+const trackingEnabled = ref(false)
+let trackingSeq = 0
+
+async function loadTrackingEnabled() {
+  const s = ++trackingSeq
+  try {
+    const res = await api<TrackingDomainsResponse>('/tracking-domains', { retry: 0 })
+    if (s === trackingSeq) trackingEnabled.value = trackingEnabledOf(res)
+  } catch {
+    // the page behaves as off (spec: "if that call fails the page behaves as off")
+    if (s === trackingSeq) trackingEnabled.value = false
+  }
+}
+
+function onTrackingEnabled(value: boolean) {
+  trackingSeq++
+  trackingEnabled.value = value
+}
+
 onMounted(() => {
+  void loadTrackingEnabled()
   void loadAccount()
   void loadWorkspaces()
   void loadList()
@@ -452,6 +478,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   listSeq++
+  trackingSeq++
   accountSeq++
   panelDetailSeq++
 })
@@ -637,7 +664,9 @@ onUnmounted(() => {
         :retry-mode="createRetryMode"
         :blocked-reason="createBlockedReason"
         :poll-timed-out="!!createLinkId && poll.links.hasTimedOut(createLinkId)"
+        :tracking-enabled="trackingEnabled"
         @requested="onCreateRequested"
+        @tracking-enabled="onTrackingEnabled"
       />
       <FouralinkLinksAccountModal
         v-if="isGod"
