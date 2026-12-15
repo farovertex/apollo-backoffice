@@ -5,6 +5,9 @@
  * v1.3 (§9, spec "Addition A2"): Custom JS text / hash / script list in the snapshot, `PUT …/custom-js`, job
  * `fouralinkCustomJsSave`. The new snapshot keys are optional on the reading side: an API or a snapshot from before
  * v1.3 that lacks them reads as "text unknown" (`fouralinkCustomJsStatus`).
+ * FEAT-109 (contract v1, a delta on 107 v1.4): tracking domain + Click URL + first button on the link view, the Voluum
+ * state / `/click` count / `viaVoluum` in the snapshot, `job.step: creatingButton`, new events and error codes, 400 with a
+ * stable `reason`. Every new key is optional on the reading side (a row from before FEAT-109 reads as "no domain").
  */
 
 // ── jobs (contract §2.2, §5) ─────────────────────────────────────────────────────────────────────────────────────────
@@ -18,7 +21,16 @@ export type FouralinkJobType
     | 'fouralinkCustomJsSave'
 export type FouralinkJobStatus = 'pending' | 'waiting' | 'active' | 'completed' | 'failed' | 'cancelled'
 /** display only; an unknown value prints a generic text */
-export type FouralinkJobStep = 'queued' | 'openingProfile' | 'loggingIn' | 'creatingLink' | 'placingScript' | 'reading' | 'done'
+export type FouralinkJobStep
+  = | 'queued'
+    | 'openingProfile'
+    | 'loggingIn'
+    | 'creatingLink'
+    | 'placingScript'
+    | 'reading'
+    | 'done'
+    /** FEAT-109 create step 3 */
+    | 'creatingButton'
 
 export interface FouralinkJobView {
   id: string
@@ -51,6 +63,15 @@ export type FouralinkErrorCode
     | 'browserUnreachable'
     /** v1.3: the field changed in 4alink after the read the edit was based on; nothing written, snapshot re-read */
     | 'fouralinkCustomJsConflict'
+    /** FEAT-109 §6: a write would make the field's counted length exceed 8,192; nothing written */
+    | 'fouralinkCustomJsTooLong'
+    | 'fouralinkVoluumTemplateMissing'
+    | 'fouralinkVoluumTemplateInvalid'
+    | 'fouralinkVoluumScriptNotPublic'
+    | 'fouralinkVoluumScriptOtherDomain'
+    | 'fouralinkVoluumScriptPartial'
+    /** FEAT-109: only in `firstButtonFailed.detail.code` */
+    | 'fouralinkButtonNotPublic'
 
 export interface FouralinkLastError {
   code: FouralinkErrorCode | string
@@ -99,14 +120,25 @@ export interface FouralinkButton {
   blockId: string
   text: string
   href: string
+  /** FEAT-109: destination is the row's `/click` (contract §1); `false` for a row without a domain; absent = old snapshot */
+  viaVoluum?: boolean
+}
+
+/** FEAT-109 §1.1 — the Voluum group recogniser's verdict for the row's tracking domain */
+export type FouralinkVoluumState = 'placed' | 'absent' | 'otherDomain' | 'partial'
+
+export interface FouralinkVoluumScript {
+  state: FouralinkVoluumState | string
+  /** `placed`: the row's domain · `otherDomain`: the group's domain · else `null` */
+  domain: string | null
 }
 
 /** v1.3 §9.1 one piece of the Custom JS field, document order */
-export type FouralinkScriptKind = 'apollo' | 'external' | 'inline' | 'other'
+export type FouralinkScriptKind = 'apollo' | 'external' | 'inline' | 'other' | 'voluum'
 
 export interface FouralinkScriptPiece {
   kind: FouralinkScriptKind | string
-  /** `external` only: host + path, no scheme / query (≤ 200) */
+  /** `external`: host + path, no scheme / query (≤ 200) · FEAT-109 `voluum`: the group's domain */
   src: string | null
   /** line count of the piece (≥ 1) */
   lines: number
@@ -131,6 +163,10 @@ export interface FouralinkSnapshot {
   customJsTooLong?: boolean
   /** v1.3: max 50; `[]` for a snapshot written before v1.3 */
   scripts?: FouralinkScriptPiece[]
+  /** FEAT-109: `null` for a row without a tracking domain or a snapshot written before FEAT-109 */
+  voluumScript?: FouralinkVoluumScript | null
+  /** FEAT-109: buttons with `viaVoluum: true`; `null` for a row without a domain / an old snapshot */
+  clickButtons?: number | null
 }
 
 export type FouralinkEventType
@@ -147,6 +183,16 @@ export type FouralinkEventType
     | 'customJsEdited'
     /** v1.3: a read found the field changed (not by Apollo's own save) */
     | 'customJsChanged'
+    /** FEAT-109 §4.1 */
+    | 'voluumScriptPlaced'
+    | 'voluumScriptRestored'
+    | 'firstButtonCreated'
+    | 'firstButtonFailed'
+    | 'voluumScriptRemoved'
+    | 'voluumScriptDomainChanged'
+    | 'voluumScriptPartial'
+    | 'clickButtonAdded'
+    | 'clickButtonRemoved'
 
 /** `detail` per type (contract §2.2 events table); every key optional on the reading side */
 export interface FouralinkEventDetail {
@@ -166,6 +212,13 @@ export interface FouralinkEventDetail {
   /** `customJsEdited` */
   scriptPresentBefore?: boolean
   scriptPresentAfter?: boolean
+  /** FEAT-109 `voluumScriptPlaced` / `voluumScriptRestored` / `voluumScriptDomainChanged` */
+  domain?: string | null
+  /** FEAT-109 `firstButtonCreated` */
+  text?: string | null
+  /** FEAT-109 `customJsEdited` (`null` for a row without a domain) */
+  voluumStateBefore?: FouralinkVoluumState | string | null
+  voluumStateAfter?: FouralinkVoluumState | string | null
 }
 
 export interface FouralinkEvent {
@@ -193,6 +246,14 @@ export interface FouralinkLinkView {
   events: FouralinkEvent[]
   createdAt: string
   updatedAt: string
+  /** FEAT-109: set at create, never changes; `null` = a row from before FEAT-109 (none of the Voluum lines apply) */
+  trackingDomain?: string | null
+  /** FEAT-109: `https://<trackingDomain>/click` or `null` */
+  clickUrl?: string | null
+  /** FEAT-109: the first button's name typed at create / retry, or `null` */
+  requestedButtonText?: string | null
+  /** FEAT-109 §4.1: the requested first button was not created and the page has no button */
+  firstButtonFailed?: boolean
 }
 
 /** `GET /fouralink-links` */
@@ -214,17 +275,27 @@ export interface FouralinkLinksQuery {
 export interface FouralinkScriptResponse {
   script: string
   marker: string
+  /** FEAT-109 §4.2: the write limit on the counted length (8,192); missing = an API before FEAT-109 */
+  customJsMax?: number
 }
 
 /** `POST /fouralink-links` */
 export interface FouralinkCreateBody {
   workspaceId: string
   alias?: string | null
+  /** FEAT-109: required while the switch is on (one of `GET /tracking-domains`); never sent while off (400 `trackingDisabled`) */
+  trackingDomain?: string
+  /** FEAT-109: `null` / absent = no first button; else 1..60 characters; never sent while off (400 `trackingDisabled`) */
+  buttonText?: string | null
 }
 
-/** `POST /fouralink-links/:id/retry` — `alias` key present (also `null`) replaces `requestedAlias` */
+/**
+ * `POST /fouralink-links/:id/retry` — `alias` key present (also `null`) replaces `requestedAlias`.
+ * FEAT-109 §4.4: `buttonText` likewise, only for a row with a tracking domain (else 400 `noTrackingDomainOnRow`).
+ */
 export interface FouralinkRetryBody {
   alias?: string | null
+  buttonText?: string | null
 }
 
 /** v1.3 `PUT /fouralink-links/:id/custom-js` — `baseHash` = the `snapshot.customJsHash` the editor was opened with */
@@ -257,10 +328,20 @@ export type FouralinkConflictReason
     | 'staleSnapshot'
     /** v1.3 `PUT …/custom-js`: text unknown or too long */
     | 'customJsUnavailable'
+    /** FEAT-109 §4.3: no non-hidden tracking domain exists */
+    | 'noTrackingDomain'
+    /** FEAT-109 §4.3–§4.5: no Voluum tracking script template saved */
+    | 'voluumTemplateMissing'
+
+/** FEAT-109 §0: a 400 raised by the service after zod carries one of these */
+export type FouralinkValidationReason
+  = | 'trackingDomainNotListed'
+    | 'noTrackingDomainOnRow'
+    | 'customJsTooLong'
 
 export interface FouralinkErrorBody {
   error: string
-  reason?: FouralinkConflictReason | string
+  reason?: FouralinkConflictReason | FouralinkValidationReason | string
   /** 409 `accountNotReady` */
   status?: FouralinkAccountStatus
   /** 409 `loginBudget` */

@@ -2,11 +2,14 @@
  * FEAT-107 — Thai texts and small pure helpers of `/fouralink-links` (spec "UI behaviour", api-contract.md v1).
  * The API sends codes (`state`, `status`, `lastError.code`, 409 `reason`, `job.step`, event `type`); every sentence the
  * user reads lives here, and every map has a fallback so an unknown code still prints something sensible.
+ * FEAT-109 (contract v1): tracking domain, Voluum tracking script state, `/click` buttons, the first button, the 3-step
+ * create, the two-block restore and the 8,192 counted-length rule — texts in `FOURALINK_VOLUUM_TEXT` and the maps below.
  */
 import type { FetchError } from 'ofetch'
 import type {
   FouralinkAccountStatus,
   FouralinkAccountView,
+  FouralinkCreateBody,
   FouralinkErrorBody,
   FouralinkErrorCode,
   FouralinkEvent,
@@ -14,7 +17,8 @@ import type {
   FouralinkLastError,
   FouralinkLinkView,
   FouralinkScriptPiece,
-  FouralinkSnapshot
+  FouralinkSnapshot,
+  FouralinkVoluumState
 } from '#shared/types/fouralink'
 
 // polling: 2 s / 15 min come from the shared loop engine (`useMssgPoll`, `MSSG_POLL_MS` / `MSSG_POLL_MAX_MS`), which
@@ -69,7 +73,15 @@ export const FOURALINK_ERROR_TEXT: Record<FouralinkErrorCode, string> = {
   workerLost: 'ระบบหยุดทำงานกลางคัน ลองใหม่อีกครั้ง',
   claimLost: 'งานหลุดจากคิวกลางคัน ลองใหม่อีกครั้ง',
   browserUnreachable: 'เปิดเบราว์เซอร์กลางไม่ได้ ลองใหม่ภายหลัง',
-  fouralinkCustomJsConflict: 'มีคนแก้ Custom JS ใน 4alink ระหว่างนั้น ระบบไม่ได้เขียนทับ และอ่านค่าล่าสุดมาให้แล้ว'
+  fouralinkCustomJsConflict: 'มีคนแก้ Custom JS ใน 4alink ระหว่างนั้น ระบบไม่ได้เขียนทับ และอ่านค่าล่าสุดมาให้แล้ว',
+  // FEAT-109 §6
+  fouralinkCustomJsTooLong: 'Custom JS จะยาวเกิน 8,192 ตัวอักษร (ขึ้นบรรทัดนับเป็น 2) ระบบไม่ได้เขียนอะไรลงไป ลดโค้ดอื่นในช่อง Custom JS ก่อน',
+  fouralinkVoluumTemplateMissing: 'ยังไม่ได้บันทึกแม่แบบ Voluum Tracking Script ให้ GOD ตั้งค่าที่ Settings → Tracking domains',
+  fouralinkVoluumTemplateInvalid: 'แม่แบบ Voluum Tracking Script ใช้กับโดเมนของลิงก์นี้ไม่ได้ ให้ GOD ตรวจแม่แบบที่ Settings → Tracking domains',
+  fouralinkVoluumScriptNotPublic: 'บันทึก Voluum Tracking Script แล้ว แต่ยังไม่พบในหน้าสาธารณะของลิงก์ ลองวางสคริปต์อีกครั้ง',
+  fouralinkVoluumScriptOtherDomain: 'Voluum Tracking Script ในลิงก์เป็นของโดเมนอื่น ระบบไม่ได้วางซ้ำ — แก้ที่ แก้ไข Custom JS',
+  fouralinkVoluumScriptPartial: 'Voluum Tracking Script ในลิงก์ไม่ครบ ระบบไม่ได้วางซ้ำ — แก้ที่ แก้ไข Custom JS',
+  fouralinkButtonNotPublic: 'สร้างปุ่มแล้ว แต่ยังไม่พบปุ่มที่ไปยัง Click URL ในหน้าสาธารณะของลิงก์'
 }
 
 export const FOURALINK_ERROR_FALLBACK = 'ทำงานกับ 4alink ไม่สำเร็จ ลองใหม่อีกครั้ง'
@@ -92,7 +104,18 @@ export const FOURALINK_CONFLICT_TEXT: Record<string, string> = {
   linkExists: 'ลิงก์นี้ยังอยู่ใน 4alink ลบออกจากรายการได้เฉพาะลิงก์ที่สร้างไม่สำเร็จหรือไม่พบใน 4alink แล้ว',
   staleSnapshot: 'โค้ดในระบบเปลี่ยนไปแล้ว กด \'อ่านค่าใหม่\' แล้วแก้อีกครั้ง',
   profileMissing: 'ไม่พบโปรไฟล์เบราว์เซอร์กลางของบัญชี 4alink ให้ GOD ตั้งค่าบัญชีกลางใหม่',
-  customJsUnavailable: 'ระบบยังไม่มีโค้ด Custom JS ล่าสุดของลิงก์นี้ (ยังไม่ได้อ่าน หรือยาวเกิน 100,000 ตัวอักษร) กด \'อ่านค่าใหม่\' ก่อน'
+  customJsUnavailable: 'ระบบยังไม่มีโค้ด Custom JS ล่าสุดของลิงก์นี้ (ยังไม่ได้อ่าน หรือยาวเกิน 100,000 ตัวอักษร) กด \'อ่านค่าใหม่\' ก่อน',
+  // FEAT-109 §4.3–§4.5
+  noTrackingDomain: 'ยังไม่มี tracking domain ที่เลือกได้ ให้ GOD เพิ่มที่ Settings → Tracking domains ก่อน',
+  voluumTemplateMissing: 'ยังไม่ได้บันทึกแม่แบบ Voluum Tracking Script ให้ GOD ตั้งค่าที่ Settings → Tracking domains ก่อน'
+}
+
+/** FEAT-109 §0: a 400 raised after zod carries a stable `reason` (the API's `message` is not shown when the reason is known) */
+export const FOURALINK_VALIDATION_REASON_TEXT: Record<string, string> = {
+  trackingDisabled: 'ตอนนี้ยังไม่เปิดใช้งาน tracking domain โหลดสถานะใหม่ให้แล้ว กด "สร้างลิงก์" อีกครั้ง',
+  trackingDomainNotListed: 'โดเมนนี้ไม่อยู่ในรายการให้เลือกแล้ว (อาจถูกซ่อน) โหลดรายการใหม่ให้แล้ว เลือกโดเมนอีกครั้ง',
+  noTrackingDomainOnRow: 'ลิงก์นี้สร้างก่อนมี tracking domain จึงสร้างปุ่มแรกให้ไม่ได้',
+  customJsTooLong: 'Custom JS ยาวเกิน 8,192 ตัวอักษร (ขึ้นบรรทัดนับเป็น 2) บันทึกไม่ได้'
 }
 
 // ── account ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -260,7 +283,8 @@ export const FOURALINK_STEP_TEXT: Record<string, string> = {
   creatingLink: 'กำลังสร้างลิงก์',
   placingScript: 'กำลังวางสคริปต์',
   reading: 'กำลังอ่านค่าจาก 4alink',
-  done: 'เสร็จแล้ว'
+  done: 'เสร็จแล้ว',
+  creatingButton: 'กำลังสร้างปุ่มแรก'
 }
 
 /** `job.step` texts that differ per job type (v1.3: the Custom JS save reports `placingScript` while it writes) */
@@ -296,26 +320,48 @@ export function fouralinkJobProgressText(job: FouralinkJobView | null | undefine
   return 'กำลังทำงาน'
 }
 
+export type FouralinkCreateStepN = 1 | 2 | 3
+
 /**
- * Which of the two create steps a link is in (spec "ขั้น 1/2 · กำลังสร้างลิงก์" / "ขั้น 2/2 · กำลังวางสคริปต์"):
- * 1 while the row is `creating`, 2 once `linkId` is saved (`scriptPending`) or the worker reports the script step.
+ * FEAT-109: a create has three steps when the row has a tracking domain **and** a first button was asked for, else two
+ * (spec "ขั้น n/2" without a button name — a FEAT-107 row is always two).
  */
-export function fouralinkCreateStep(view: Pick<FouralinkLinkView, 'state' | 'job'>): 1 | 2 {
-  if (view.state === 'creating') {
-    const step = view.job?.step
-    return step === 'placingScript' || step === 'reading' ? 2 : 1
-  }
+export function fouralinkCreateStepTotal(view: Pick<FouralinkLinkView, 'trackingDomain' | 'requestedButtonText'>): 2 | 3 {
+  return view.trackingDomain && view.requestedButtonText ? 3 : 2
+}
+
+/**
+ * Which create step a link is in (spec "ขั้น 1/n · กำลังสร้างลิงก์" / "ขั้น 2/n · กำลังวางสคริปต์" / "ขั้น 3/3 · กำลังสร้างปุ่มแรก"):
+ * 1 while the row is `creating`; 2 once `linkId` is saved (`scriptPending`) or the worker reports the script step;
+ * 3 when the worker reports `creatingButton`, or the row is already `ready` (step 2 proven, saved before step 3 starts)
+ * while its 3-step create job is still open.
+ */
+export function fouralinkCreateStep(view: Pick<FouralinkLinkView, 'state' | 'job' | 'trackingDomain' | 'requestedButtonText'>): FouralinkCreateStepN {
+  const step = view.job?.step
+  if (step === 'creatingButton') return 3
+  if (view.state === 'creating') return step === 'placingScript' || step === 'reading' ? 2 : 1
+  if (view.state === 'ready' && fouralinkCreateStepTotal(view) === 3) return 3
   return 2
 }
 
-export function fouralinkCreateStepText(step: 1 | 2): string {
-  return step === 1 ? 'ขั้น 1/2 · กำลังสร้างลิงก์' : 'ขั้น 2/2 · กำลังวางสคริปต์'
+const CREATE_STEP_LABEL: Record<FouralinkCreateStepN, string> = {
+  1: 'กำลังสร้างลิงก์',
+  2: 'กำลังวางสคริปต์',
+  3: 'กำลังสร้างปุ่มแรก'
 }
 
-/** the row's open job is the create (or a step-2 retry of it): shown as the two-step badge */
+export function fouralinkCreateStepText(step: FouralinkCreateStepN, total: 2 | 3 = 2): string {
+  return `ขั้น ${step}/${Math.max(total, step)} · ${CREATE_STEP_LABEL[step]}`
+}
+
+/**
+ * the row's open job is the create (or a step-2 retry of it): shown as the step badge. FEAT-109: a 3-step create keeps
+ * running after the row turned `ready` (step 3 = the first button).
+ */
 export function fouralinkIsCreating(view: FouralinkLinkView): boolean {
   if (view.state === 'creating') return true
-  return view.state === 'scriptPending' && fouralinkJobIsOpen(view.job) && view.job?.type === 'fouralinkLinkCreate'
+  if (!fouralinkJobIsOpen(view.job) || view.job?.type !== 'fouralinkLinkCreate') return false
+  return view.state === 'scriptPending' || view.state === 'ready'
 }
 
 // ── link view helpers ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -359,11 +405,45 @@ export const FOURALINK_SCRIPT_COLOR: Record<FouralinkScriptState, BadgeColor> = 
   pending: 'neutral'
 }
 
-/** `POST …/script` would be accepted (contract §4): `scriptPending`, or `ready` without the script; no open job */
+/**
+ * FEAT-109 contract §4.5 / §6 "field decision" as the snapshot sees it — what a restore would append:
+ *   - `clickButton`: Apollo's block is missing (`ready` + `scriptPresent: false`; `scriptPending` = never proven, the
+ *     job decides on the field it reads, so it counts as missing);
+ *   - `voluum`: the row has a tracking domain and the Voluum state is `absent` (or not known yet — the API would not
+ *     answer `scriptPresent` then). `otherDomain` / `partial` are never repaired by a restore (only the editor can).
+ * A row without a domain (FEAT-107) never gets `voluum`.
+ */
+export interface FouralinkRestorePlan {
+  clickButton: boolean
+  voluum: boolean
+}
+
+export function fouralinkRestorePlan(view: Pick<FouralinkLinkView, 'state' | 'snapshot' | 'trackingDomain'>): FouralinkRestorePlan {
+  if (view.state !== 'ready' && view.state !== 'scriptPending') return { clickButton: false, voluum: false }
+  const vs = view.snapshot?.voluumScript?.state
+  const voluum = !!view.trackingDomain && (!vs || vs === 'absent')
+  const clickButton = view.state === 'scriptPending' || view.snapshot?.scriptPresent === false
+  return { clickButton, voluum }
+}
+
+export type FouralinkRestoreKind = 'clickButton' | 'voluum' | 'both' | 'none'
+
+export function fouralinkRestoreKind(plan: FouralinkRestorePlan): FouralinkRestoreKind {
+  if (plan.clickButton && plan.voluum) return 'both'
+  if (plan.clickButton) return 'clickButton'
+  if (plan.voluum) return 'voluum'
+  return 'none'
+}
+
+/**
+ * `POST …/script` would be accepted (contract §4.5): `scriptPending`, or `ready` with something to write (ClickButton
+ * missing or Voluum `absent`); no open job.
+ */
 export function fouralinkCanRestore(view: FouralinkLinkView): boolean {
   if (fouralinkJobIsOpen(view.job)) return false
   if (view.state === 'scriptPending') return true
-  return view.state === 'ready' && view.snapshot?.scriptPresent === false
+  if (view.state !== 'ready') return false
+  return fouralinkRestoreKind(fouralinkRestorePlan(view)) !== 'none'
 }
 
 /** `POST …/refresh` would be accepted: `scriptPending`, `ready`, `gone`; no open job */
@@ -378,9 +458,206 @@ export function fouralinkCanRemove(view: FouralinkLinkView): boolean {
   return view.state === 'failed' || view.state === 'gone'
 }
 
-/** "วางสคริปต์กลับ" (script removed by a person) or "วางสคริปต์อีกครั้ง" (step 2 never finished) */
+/** table row action: "วางสคริปต์กลับ" (something removed by a person) or "วางสคริปต์อีกครั้ง" (step 2 never finished) */
 export function fouralinkRestoreLabel(view: Pick<FouralinkLinkView, 'state'>): string {
   return view.state === 'scriptPending' ? 'วางสคริปต์อีกครั้ง' : 'วางสคริปต์กลับ'
+}
+
+/**
+ * FEAT-109 panel button: says what it will put back — "วางสคริปต์กลับ" (ClickButton only) · "วาง Voluum Tracking Script
+ * กลับ" (Voluum only) · "วางสคริปต์ทั้งสองกลับ" (both). `scriptPending` keeps "วางสคริปต์อีกครั้ง" (step 2 again: the job
+ * writes whatever the field lacks). Nothing to write → "วางสคริปต์กลับ" (the button is disabled then).
+ */
+export function fouralinkRestorePanelLabel(view: Pick<FouralinkLinkView, 'state' | 'snapshot' | 'trackingDomain'>): string {
+  if (view.state === 'scriptPending') return 'วางสคริปต์อีกครั้ง'
+  switch (fouralinkRestoreKind(fouralinkRestorePlan(view))) {
+    case 'both':
+      return 'วางสคริปต์ทั้งสองกลับ'
+    case 'voluum':
+      return 'วาง Voluum Tracking Script กลับ'
+    default:
+      return 'วางสคริปต์กลับ'
+  }
+}
+
+// ── FEAT-109: tracking domain, Voluum tracking script, /click buttons ───────────────────────────────────────────────
+
+export const FOURALINK_VOLUUM_TEXT = {
+  // create modal
+  domainLabel: 'Tracking domain',
+  domainHint: 'ใช้กับปุ่ม สคริปต์ และชุด Voluum ของลิงก์นี้ · เปลี่ยนหลังสร้างไม่ได้',
+  domainPlaceholder: 'เลือก tracking domain',
+  domainRequired: 'เลือก tracking domain',
+  domainLocked: 'โดเมนเดิมของรายการนี้ เปลี่ยนไม่ได้',
+  domainsLoading: 'กำลังโหลดรายการ tracking domain…',
+  domainsLoadFailed: 'โหลดรายการ tracking domain ไม่สำเร็จ',
+  buttonLabel: 'ชื่อปุ่มแรก',
+  buttonOptional: '(ไม่บังคับ)',
+  buttonHint: 'เว้นว่าง = ไม่สร้างปุ่ม ไปเพิ่มเองใน 4alink โดยใช้ Click URL ด้านล่าง',
+  buttonPlaceholder: 'เช่น สมัครเลย',
+  buttonTooLong: 'ไม่เกิน 60 ตัวอักษร',
+  buttonControl: 'ห้ามมีการขึ้นบรรทัดหรืออักขระพิเศษที่มองไม่เห็น',
+  planTitle: 'Apollo จะทำให้',
+  plan1: '1. สร้าง bio link เปล่าในบัญชีกลาง',
+  plan2: '2. วางสคริปต์ ClickButton ในช่อง Custom JS',
+  plan3: '3. ต่อท้าย Voluum Tracking Script ของ',
+  plan4: '4. สร้างปุ่มแรก (ถ้ากรอกชื่อ) ปลายทางเป็น Click URL',
+  planNote: 'ปุ่ม ธีม และค่าอื่น ไปตั้งเองใน 4alink · ยังไม่ผูก pixel ในขั้นนี้',
+  unreadyTitle: 'ยังไม่ได้ตั้งค่า tracking domain / สคริปต์ Voluum',
+  unreadyGodLink: 'ไปตั้งค่าที่ Settings → Tracking domains',
+  unreadyAdmin: 'ให้ GOD ตั้งค่าก่อน',
+  unreadyNoDomain: 'ยังไม่มี tracking domain ที่เลือกได้',
+  unreadyNoTemplate: 'ยังไม่ได้บันทึกแม่แบบ Voluum Tracking Script',
+  // progress step lines
+  stepScriptBoth: 'วางสคริปต์ ClickButton และ Voluum Tracking Script ในช่อง Custom JS',
+  stepButton: 'สร้างปุ่มแรกปลายทาง Click URL',
+  firstButtonFailed: 'สร้างปุ่มแรกไม่สำเร็จ — เพิ่มปุ่มเองใน 4alink',
+  // table / panel
+  voluumPrefix: 'Voluum Tracking',
+  clickUrlLabel: 'Click URL ของลิงก์นี้:',
+  copy: 'คัดลอก',
+  copied: 'คัดลอกแล้ว',
+  copiedToast: 'คัดลอก Click URL แล้ว',
+  copyFailed: 'คัดลอก Click URL ไม่สำเร็จ',
+  viaVoluum: 'ผ่าน Voluum',
+  notViaVoluum: 'ไม่ผ่าน Voluum',
+  restoreNothing: 'สคริปต์ทั้งสองยังอยู่ในลิงก์นี้',
+  restoreNotFixable: 'Voluum Tracking Script เป็นของโดเมนอื่นหรือไม่ครบ ระบบไม่วางซ้ำ — แก้ที่ แก้ไข Custom JS',
+  // editor
+  editorWarning: 'ไม่มี Voluum Tracking Script ของ',
+  editorWarningTail: '— คลิกจากหน้านี้จะไม่ถูกส่งเข้า Voluum'
+} as const
+
+/** contract §1 `clickUrl(domain)` */
+export function fouralinkClickUrl(domain: string | null | undefined): string | null {
+  return domain ? `https://${domain}/click` : null
+}
+
+/** the row's Click URL: the API's `clickUrl`, else built from the domain */
+export function fouralinkRowClickUrl(view: Pick<FouralinkLinkView, 'clickUrl' | 'trackingDomain'>): string | null {
+  return view.clickUrl || fouralinkClickUrl(view.trackingDomain)
+}
+
+export const FOURALINK_VOLUUM_STATE_TEXT: Record<FouralinkVoluumState, string> = {
+  placed: 'วางแล้ว',
+  absent: 'ถูกลบออก',
+  otherDomain: 'โดเมนไม่ตรง',
+  partial: 'ไม่ครบ'
+}
+
+export const FOURALINK_VOLUUM_STATE_COLOR: Record<FouralinkVoluumState, BadgeColor> = {
+  placed: 'success',
+  absent: 'warning',
+  otherDomain: 'error',
+  partial: 'error'
+}
+
+/**
+ * The Voluum state to show, or `null` when nothing applies: a row without a tracking domain (FEAT-107), no snapshot,
+ * or a snapshot without the key (written before FEAT-109). An unknown state string is passed through (the text map
+ * falls back to the raw value).
+ */
+export function fouralinkVoluumState(view: Pick<FouralinkLinkView, 'trackingDomain' | 'snapshot'>): FouralinkVoluumState | null {
+  if (!view.trackingDomain || !view.snapshot?.voluumScript) return null
+  return view.snapshot.voluumScript.state as FouralinkVoluumState
+}
+
+/** table line under the script badge: "Voluum Tracking · วางแล้ว" */
+export function fouralinkVoluumRowText(state: string): string {
+  return `${FOURALINK_VOLUUM_TEXT.voluumPrefix} · ${(FOURALINK_VOLUUM_STATE_TEXT as Record<string, string>)[state] ?? state}`
+}
+
+export function fouralinkVoluumStateColor(state: string): BadgeColor {
+  return (FOURALINK_VOLUUM_STATE_COLOR as Record<string, BadgeColor>)[state] ?? 'neutral'
+}
+
+/**
+ * panel state line (spec "Link panel → Script card"): `absent` / `otherDomain` (naming the other domain) / `partial` are
+ * the spec's texts; `placed` gets a short confirmation. `null` when nothing applies.
+ */
+export function fouralinkVoluumPanelText(view: Pick<FouralinkLinkView, 'trackingDomain' | 'snapshot'>): string | null {
+  const state = fouralinkVoluumState(view)
+  if (!state) return null
+  switch (state) {
+    case 'placed':
+      return `Voluum Tracking Script ของ ${view.trackingDomain} วางแล้ว`
+    case 'absent':
+      return 'Voluum Tracking Script ถูกลบออก'
+    case 'otherDomain':
+      return `Voluum Tracking Script เป็นของ ${view.snapshot?.voluumScript?.domain || 'โดเมนอื่น'} ไม่ตรงกับลิงก์นี้ — แก้ที่ แก้ไข Custom JS`
+    case 'partial':
+      return 'Voluum Tracking Script ไม่ครบ — แก้ที่ แก้ไข Custom JS'
+    default:
+      return `Voluum Tracking Script · ${state}`
+  }
+}
+
+/** "/click n ปุ่ม" — `null` for a row without a domain or a snapshot without the count */
+export function fouralinkClickButtons(view: Pick<FouralinkLinkView, 'trackingDomain' | 'snapshot'>): number | null {
+  if (!view.trackingDomain) return null
+  const n = view.snapshot?.clickButtons
+  return typeof n === 'number' ? n : null
+}
+
+export function fouralinkClickButtonsText(n: number): string {
+  return `/click ${n} ปุ่ม`
+}
+
+/**
+ * Addition B: the create body. While the switch is off the keys `trackingDomain` and `buttonText` must not be there at
+ * all (the API answers 400 `trackingDisabled` for either, `null` included); while on both are always sent (AC-26).
+ */
+export function fouralinkCreateBody(input: {
+  workspaceId: string
+  alias?: string | null
+  trackingOn: boolean
+  trackingDomain?: string
+  buttonText?: string | null
+}): FouralinkCreateBody {
+  const body: FouralinkCreateBody = { workspaceId: input.workspaceId }
+  if (input.trackingOn) {
+    body.trackingDomain = input.trackingDomain ?? ''
+    body.buttonText = input.buttonText ?? null
+  }
+  if (input.alias) body.alias = input.alias
+  return body
+}
+
+/** A8: the last domain an admin chose is kept in this browser, one key per admin id */
+export function fouralinkDomainStorageKey(adminId: string | null | undefined): string {
+  return `fouralink-tracking-domain:${adminId || 'anon'}`
+}
+
+export function fouralinkReadLastDomain(adminId: string | null | undefined): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(fouralinkDomainStorageKey(adminId))
+  } catch {
+    return null
+  }
+}
+
+export function fouralinkWriteLastDomain(adminId: string | null | undefined, domain: string): void {
+  try {
+    if (typeof localStorage !== 'undefined' && domain) localStorage.setItem(fouralinkDomainStorageKey(adminId), domain)
+  } catch {
+    // storage blocked: the first domain is preselected next time
+  }
+}
+
+/**
+ * The create modal's preselected domain (spec: the last one this admin chose when it is still offered, else the
+ * first): `current` wins while it is still offered (a reload of the list keeps the user's choice).
+ */
+export function fouralinkPickDomain(offered: string[], current: string | null | undefined, last: string | null | undefined): string {
+  if (current && offered.includes(current)) return current
+  if (last && offered.includes(last)) return last
+  return offered[0] ?? ''
+}
+
+/** the editor's second warning applies: the row has a domain and the text lacks `https://<domain>/g/.js` */
+export function fouralinkMissingVoluumLoader(text: string | null | undefined, domain: string | null | undefined): boolean {
+  if (!domain) return false
+  return !(text ?? '').includes(`https://${domain}/g/.js`)
 }
 
 /** card 1 sentence from the snapshot (spec A6: only a boolean about other code is stored) */
@@ -444,12 +721,35 @@ export function fouralinkEventText(event: FouralinkEvent): string {
       return `งานไม่สำเร็จ: ${fouralinkErrorText(d.code)}`
     case 'customJsEdited': {
       const by = d.by?.name ? `แก้ Custom JS โดย ${d.by.name}` : 'แก้ Custom JS'
-      if (d.scriptPresentBefore === true && d.scriptPresentAfter === false) return `${by} · ${FOURALINK_CUSTOM_JS_TEXT.historyMarkerRemoved}`
-      if (d.scriptPresentBefore === false && d.scriptPresentAfter === true) return `${by} · ${FOURALINK_CUSTOM_JS_TEXT.historyMarkerAdded}`
-      return by
+      const parts = [by]
+      if (d.scriptPresentBefore === true && d.scriptPresentAfter === false) parts.push(FOURALINK_CUSTOM_JS_TEXT.historyMarkerRemoved)
+      if (d.scriptPresentBefore === false && d.scriptPresentAfter === true) parts.push(FOURALINK_CUSTOM_JS_TEXT.historyMarkerAdded)
+      const vb = d.voluumStateBefore
+      const va = d.voluumStateAfter
+      if (vb && va && vb !== va) parts.push(va === 'placed' ? 'ใส่ Voluum Tracking Script' : `Voluum Tracking Script ${(FOURALINK_VOLUUM_STATE_TEXT as Record<string, string>)[va] ?? va}`)
+      return parts.join(' · ')
     }
     case 'customJsChanged':
       return 'Custom JS ถูกแก้ใน 4alink'
+    // FEAT-109 §4.1
+    case 'voluumScriptPlaced':
+      return `วาง Voluum Tracking Script ของ ${d.domain ?? '—'}`
+    case 'voluumScriptRestored':
+      return 'วาง Voluum Tracking Script กลับ'
+    case 'firstButtonCreated':
+      return `สร้างปุ่ม ${d.text ?? '—'} ปลายทาง /click`
+    case 'firstButtonFailed':
+      return d.code ? `สร้างปุ่มแรกไม่สำเร็จ: ${fouralinkErrorText(d.code)}` : 'สร้างปุ่มแรกไม่สำเร็จ'
+    case 'voluumScriptRemoved':
+      return 'Voluum Tracking Script ถูกลบออก'
+    case 'voluumScriptDomainChanged':
+      return `Voluum Tracking Script ถูกเปลี่ยนเป็น ${d.domain ?? '—'}`
+    case 'voluumScriptPartial':
+      return 'Voluum Tracking Script ไม่ครบ'
+    case 'clickButtonAdded':
+      return `ปุ่มผ่าน /click เพิ่มเป็น ${typeof d.count === 'number' ? d.count : '—'} ปุ่ม`
+    case 'clickButtonRemoved':
+      return `ปุ่มผ่าน /click เหลือ ${typeof d.count === 'number' ? d.count : '—'} ปุ่ม`
     default:
       return 'มีการเปลี่ยนแปลง'
   }
@@ -527,14 +827,17 @@ export function fouralinkFailure(e: unknown, fallback: string): FouralinkFailure
   if (!message && status === 503 && body?.error === 'encryptionUnavailable') message = 'ระบบยังไม่ได้ตั้งค่ากุญแจเข้ารหัส บันทึกรหัสผ่านไม่ได้ แจ้งผู้ดูแลระบบ'
   if (!message && status === 404) message = 'ไม่พบรายการนี้ หรือคุณไม่มีสิทธิ์ใน workspace นี้'
   if (!message && status === 403) message = 'คุณไม่มีสิทธิ์ใช้งานส่วนนี้'
+  if (!message && status === 400 && body?.reason) message = FOURALINK_VALIDATION_REASON_TEXT[body.reason]
   if (!message && status === 400) message = body?.issues?.[0]?.message
   return { status, body, message: message ?? fallback }
 }
 
 // ── Custom JS: script list, viewer, editor (v1.3 §9, spec "Addition A2") ───────────────────────────────────────────
 
-/** API limit on the normalised text (spec A10, contract §9.2) */
+/** FEAT-107 read limit on the normalised text: above it the API does not keep the text (`customJsTooLong: true`) */
 export const FOURALINK_CUSTOM_JS_MAX = 100_000
+/** FEAT-109 (H11, contract §1 `CUSTOM_JS_WRITE_MAX`): no Apollo writer puts a text with counted length `C` above this */
+export const FOURALINK_CUSTOM_JS_WRITE_MAX = 8192
 /** Apollo's opening marker (spec "Apollo's script block"); `GET /fouralink-links/script` → `marker` is preferred when loaded */
 export const FOURALINK_MARKER = '/* apollo:clickbutton */'
 
@@ -554,7 +857,8 @@ export const FOURALINK_CUSTOM_JS_TEXT = {
   modalNote: 'โค้ดนี้จะแทนที่ช่อง Custom JS ทั้งช่องใน 4alink และทำงานบนหน้าสาธารณะของลิงก์ ระบบไม่ตรวจหรือแก้โค้ดให้',
   markerMissing: 'ไม่มีสคริปต์ ClickButton ของ Apollo — การกดปุ่มในหน้านี้จะไม่ถูกนับ',
   insertScript: 'ใส่สคริปต์ ClickButton',
-  overLimit: 'ยาวเกิน 100,000 ตัวอักษร บันทึกไม่ได้',
+  overLimit: 'ยาวเกิน 8,192 ตัวอักษร (ขึ้นบรรทัดนับเป็น 2) บันทึกไม่ได้ ต้องลดให้ไม่เกินก่อน',
+  countUnit: 'ตัวอักษร (ขึ้นบรรทัดนับเป็น 2)',
   save: 'บันทึก',
   cancel: 'ยกเลิก',
   confirmNoMarker: 'บันทึกโดยไม่มีสคริปต์ ClickButton?',
@@ -580,13 +884,25 @@ export function fouralinkNormalizeCustomJs(text: string | null | undefined): str
   return (text ?? '').replace(/\r\n/g, '\n').trim()
 }
 
-/** characters the API counts against the 100,000 limit (UTF-16 units, as `String.length` on the API) */
+/** characters of the normalised text (UTF-16 units, as `String.length` on the API) — the read-side size */
 export function fouralinkCustomJsCount(text: string | null | undefined): number {
   return fouralinkNormalizeCustomJs(text).length
 }
 
-export function fouralinkCustomJsOverLimit(text: string | null | undefined): boolean {
-  return fouralinkCustomJsCount(text) > FOURALINK_CUSTOM_JS_MAX
+/**
+ * FEAT-109 contract §1 `C(text)`: the counted length = `N(text).length` + the number of `\n` in `N(text)` (every line end
+ * counts 2). The editor's counter and its limit use this, exactly as the API's write check does.
+ */
+export function fouralinkCustomJsCounted(text: string | null | undefined): number {
+  const n = fouralinkNormalizeCustomJs(text)
+  let breaks = 0
+  for (let i = n.indexOf('\n'); i !== -1; i = n.indexOf('\n', i + 1)) breaks++
+  return n.length + breaks
+}
+
+/** the text cannot be saved: counted length above the write limit (`customJsMax` of `GET …/script`, default 8,192) */
+export function fouralinkCustomJsOverLimit(text: string | null | undefined, max: number = FOURALINK_CUSTOM_JS_WRITE_MAX): boolean {
+  return fouralinkCustomJsCounted(text) > max
 }
 
 /** "Script present" = the text contains Apollo's opening marker (spec "Apollo's script block") */
@@ -612,9 +928,14 @@ export function fouralinkCustomJsDirty(text: string, original: string): boolean 
 export type FouralinkSaveBlock = 'submitting' | 'unchanged' | 'overLimit'
 
 /** why "บันทึก" is disabled, `null` = enabled */
-export function fouralinkCustomJsSaveBlock(text: string, original: string, submitting: boolean): FouralinkSaveBlock | null {
+export function fouralinkCustomJsSaveBlock(
+  text: string,
+  original: string,
+  submitting: boolean,
+  max: number = FOURALINK_CUSTOM_JS_WRITE_MAX
+): FouralinkSaveBlock | null {
   if (submitting) return 'submitting'
-  if (fouralinkCustomJsOverLimit(text)) return 'overLimit'
+  if (fouralinkCustomJsOverLimit(text, max)) return 'overLimit'
   if (!fouralinkCustomJsDirty(text, original)) return 'unchanged'
   return null
 }
@@ -676,6 +997,8 @@ export function fouralinkScriptPieceText(piece: Pick<FouralinkScriptPiece, 'kind
   switch (piece.kind) {
     case 'apollo':
       return 'ClickButton ของ Apollo'
+    case 'voluum':
+      return `Voluum Tracking Script · ${piece.src || '—'}`
     case 'external':
       return `สคริปต์ภายนอก · ${piece.src || '—'}`
     case 'inline':

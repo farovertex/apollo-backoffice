@@ -15,6 +15,12 @@
  * FEAT-090 — GOD-only tab `UTM keys` (`/settings/utm-keys`, one key = one owner) directly after `Prefixes`;
  * an Admin does not see it (`utm-keys-access` sends them back to `Prefixes`). Its table is as wide as the
  * prefixes one, so it shares the wide body.
+ * FEAT-109 — GOD-only tab `Tracking domains` (`/settings/tracking-domains`, `god-only`) directly after `UTM keys`:
+ * the Voluum tracking domains of 4alink links + the Voluum tracking script template; wide body for its table.
+ * FEAT-109 Addition C — that tab is shown only while the 4alink tracking switch is on (`trackingTabShown`: a GOD and
+ * `GET /settings/fouralink-tracking` → `enabled: true`; a failed read = off). The route and `god-only` are unchanged, so a
+ * GOD typing the URL gets the page while off (the tab bar then has no active tab). The state is shared through
+ * `useTrackingTabSwitch` — the page calls `set()` when the switch is read / changed there.
  */
 import type { NavigationMenuItem } from '@nuxt/ui'
 
@@ -22,10 +28,21 @@ const { admin } = useAuth()
 const route = useRoute()
 // FEAT-076 — the Prefixes table has 7 columns; it gets a wider column than the form-style tabs
 // FEAT-090 — the UTM-keys table has 9 columns; same wide body as the prefixes table
-const wide = computed(() => route.path.startsWith('/settings/prefixes') || route.path.startsWith('/settings/utm-keys'))
+// FEAT-109 — the tracking-domains table + the template editor use the same wide body
+const wide = computed(() => ['/settings/prefixes', '/settings/utm-keys', '/settings/tracking-domains'].some(p => route.path.startsWith(p)))
 
 const isGod = computed(() => admin.value?.roles?.includes('GOD') === true)
 const isAdmin = computed(() => admin.value?.roles?.includes('Admin') === true)
+
+// the tab bar has no id scheme: a `data-*` key of a menu item lands on the link element
+const TRACKING_TAB_ATTRS = { 'data-testid': 'st-tab-tracking-domains' }
+
+// Addition C: read the switch only for a GOD (an Admin must not cause a 403 request); client only
+const trackingSwitch = useTrackingTabSwitch()
+const showTrackingTab = computed(() => trackingTabShown(isGod.value, trackingSwitch.enabled.value))
+watch(isGod, (god) => {
+  if (god && import.meta.client) void trackingSwitch.refresh()
+}, { immediate: true })
 
 // FEAT-076 — `Prefixes` (`prefixes-access`: GOD edits, Admin reads); an Admin sees only this tab
 const links = computed<NavigationMenuItem[][]>(() => [[...(isGod.value
@@ -54,6 +71,14 @@ const links = computed<NavigationMenuItem[][]>(() => [[...(isGod.value
       label: 'UTM keys',
       icon: 'i-lucide-key-round',
       to: '/settings/utm-keys'
+    }]
+  : []), ...(showTrackingTab.value
+  ? [{
+      // FEAT-109 — Voluum tracking domains + tracking script template (GOD only, `god-only`), only while the switch is on.
+      label: 'Tracking domains',
+      icon: 'i-lucide-radar',
+      to: '/settings/tracking-domains',
+      ...TRACKING_TAB_ATTRS
     }]
   : []), ...(isGod.value || isAdmin.value
   ? [{
