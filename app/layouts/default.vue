@@ -44,6 +44,12 @@ const canSeeCashier = computed(() => {
 const isGod = computed(() => (auth.admin.value?.roles ?? []).includes('GOD'))
 
 /**
+ * FEAT-110 — "Voluum" under "4alink Links": GOD / Admin, only while the 4alink tracking switch is on. One
+ * `GET /voluum-account` per signed-in GOD / Admin (never for Payment); a failed read keeps the item hidden.
+ */
+const voluumNavShown = useVoluumNavShown(() => isTemplateManager.value)
+
+/**
  * FEAT-076 (spec "UI behaviour", A6) — `Settings` is shown to GOD **and Admin**: an Admin lands on the read-only
  * `/settings/prefixes`. Payment stays without it. Display only — `prefixes-access` / `god-only` guard the pages.
  */
@@ -194,7 +200,18 @@ const links = computed(() => [[{
       onSelect: () => {
         open.value = false
       }
-    }, {
+    }, ...(voluumNavShown.value
+      ? [{
+          // FEAT-110 — Voluum tracking sets, directly under 4alink Links (see `voluumNavShown`)
+          'label': 'Voluum',
+          'icon': 'i-lucide-radar',
+          'to': '/voluum',
+          'data-testid': 'nav-voluum',
+          'onSelect': () => {
+            open.value = false
+          }
+        }]
+      : []), {
       // FEAT-102 — Pixel (BC pixel + click event + link + activation), directly after mssg Pages; same GOD/Admin
       // gate (Payment: no item, the page reuses `mssg-pages-access`, the API answers 403)
       label: 'Pixel',
