@@ -461,14 +461,10 @@ describe('session check end toast (v1.4 R13 `checkError` / R5 texts — the job 
     expect(voluumCheckEnd(account({ job: J('failed') }), basis).description).toBe(VOLUUM_CHECK_FAILED_TEXT)
     expect(VOLUUM_CHECK_FAILED_TEXT).toBe('ตรวจ session ไม่สำเร็จ ลองใหม่อีกครั้ง')
   })
-  it('the `checkError` in the view is the one the check was first seen open with (an earlier check\'s, not cleared yet) → generic line; this check\'s own (another write) → its text', () => {
-    const old = { code: 'browserUnreachable', message: 'old', at: '2026-12-18T10:00:00.000Z' } // "later" than the job: irrelevant
-    const began = voluumCheckBasisNext(null, account({ status: 'checking', job: J('active'), checkError: old }))
-    expect(voluumCheckEnd(account({ job: J('failed'), checkError: old }), began))
-      .toEqual({ ok: false, title: 'ตรวจ session ไม่ผ่าน', description: VOLUUM_CHECK_FAILED_TEXT })
-    expect(voluumCheckEnd(account({ job: J('failed'), checkError: { ...old, at: '2026-12-17T10:00:09.000Z' } }), began).description)
-      .toBe('เปิดเบราว์เซอร์ของโปรไฟล์กลางไม่ได้ ลองใหม่อีกครั้ง')
-    expect(voluumCheckEnd(account({ job: J('failed'), checkError: { code: 'profileBusy', message: 'x', at: old.at } }), began).description).toBe(BUSY)
+  it('T30: a failed check job with a `checkError` in the view is this check\'s whatever its code or `at` (the API clears the field in the update that binds the job: no earlier check\'s can be there)', () => {
+    for (const at of ['2026-12-16T10:00:00.000Z', Q, '2026-12-18T10:00:00.000Z']) {
+      expect(voluumCheckEnd(account({ job: J('failed'), checkError: { code: 'browserUnreachable', message: 'x', at } }), basis).description).toBe('เปิดเบราว์เซอร์ของโปรไฟล์กลางไม่ได้ ลองใหม่อีกครั้ง')
+    }
   })
   it('job failed and the check was never seen open here (no basis): a `checkError` that is there is this check\'s (the API cleared it at the accept); generic without any error', () => {
     expect(voluumCheckEnd(account({ job: J('failed'), checkError: { code: 'profileBusy', message: 'x', at: Q } })).description).toBe(BUSY)
@@ -485,13 +481,23 @@ describe('session check end toast (v1.4 R13 `checkError` / R5 texts — the job 
     // nothing of this check in the view (neither field moved): the generic line, never the standing error
     expect(voluumCheckEnd(account({ status: 'error', job: J('failed'), lastError: gate }), began))
       .toEqual({ ok: false, title: 'ตรวจ session ไม่ผ่าน', description: VOLUUM_CHECK_FAILED_TEXT })
-    // never seen open: the `lastError` of the view
-    expect(voluumCheckEnd(account({ status: 'error', job: J('failed'), lastError: gate })).description).toBe('หน้า Voluum ไม่ตรงกับที่ระบบรู้จัก (gate)')
+    // never seen open: nothing tells this check's `lastError` from a standing one → the generic line (T30)
+    expect(voluumCheckEnd(account({ status: 'error', job: J('failed'), lastError: gate })).description).toBe(VOLUUM_CHECK_FAILED_TEXT)
+  })
+  it('T30: a `lastError` another job (a set on the same profile) wrote while the check was still open is not the check\'s reason', () => {
+    const began = voluumCheckBasisNext(null, account({ status: 'checking', job: J('active'), lastError: gate }))
+    const setsError = { code: 'voluumSessionExpired', message: 'set', at: '2026-12-17T10:00:03.000Z' }
+    // a later stored view still shows the check open, with the set job's write → the baseline moves
+    const queued = voluumCheckBasisNext(began, account({ status: 'checking', job: J('active'), lastError: setsError }))
+    expect(voluumCheckEnd(account({ status: 'needsLogin', job: J('failed'), lastError: setsError }), queued).description).toBe(VOLUUM_CHECK_FAILED_TEXT)
+    expect(voluumCheckEnd(account({ status: 'needsLogin', job: J('failed'), lastError: setsError, checkError: { code: 'profileBusy', message: 'x', at: Q } }), queued).description).toBe(BUSY)
+    // a write after the check's last open view (its own verdict) is still said
+    expect(voluumCheckEnd(account({ status: 'error', job: J('failed'), lastError: gate }), queued).description).toBe('หน้า Voluum ไม่ตรงกับที่ระบบรู้จัก (gate)')
   })
   it('an API without `checkError` (v1.3: the check\'s reason written into `lastError`) still gets its reason said', () => {
     const legacy = (o: Partial<VoluumAccountView>) => ({ ...account(o), checkError: undefined }) as unknown as VoluumAccountView
     const began = voluumCheckBasisNext(null, legacy({ status: 'checking', job: J('active') }))
-    expect(began).toEqual({ jobId: 'c1', lastError: '', checkError: '' })
+    expect(began).toEqual({ jobId: 'c1', lastError: '' })
     expect(voluumCheckEnd(legacy({ job: J('failed'), lastError: { code: 'profileBusy', message: 'x', at: Q } }), began).description).toBe(BUSY)
   })
   it('a cancelled check writes nothing → the generic line, also when the view carries an earlier error in either field', () => {
@@ -507,22 +513,27 @@ describe('session check end toast (v1.4 R13 `checkError` / R5 texts — the job 
   })
 })
 
-describe('session check outcome — "written since the check began", without clocks (T22; `checkError` T24)', () => {
+describe('session check outcome — "written since the check began", without clocks (T22; `checkError` T24, baseline T30)', () => {
   const J = (id: string, status: VoluumJobView['status']) => ({ ...job(status, 'done', 'voluumSessionCheck'), id })
   const old = { code: 'voluumPageChanged', message: 'old', at: '2026-12-16T10:00:00.000Z' }
   const fresh = { code: 'profileBusy', message: 'x', at: '2026-12-10T00:00:00.000Z' } // an "older" time than `old`: must not matter
   const tok = (e: { code: string, at: string }) => `${e.code}\n${e.at}`
 
-  it('the basis is taken at a job\'s FIRST open view (both error fields) and kept for that job; another job (or none) drops it', () => {
+  it('the basis is taken at a job\'s first open view and follows its `lastError` while the job is open; once it is over it is kept; another job (or none) drops it (T30)', () => {
     expect(voluumCheckBasisNext(null, account({ job: J('c1', 'failed') }))).toBeNull() // never seen open
     const b = voluumCheckBasisNext(null, account({ status: 'checking', job: J('c1', 'pending'), lastError: old }))
-    expect(b).toEqual({ jobId: 'c1', lastError: tok(old), checkError: '' })
-    expect(voluumCheckBasisNext(b, account({ status: 'checking', job: J('c1', 'active'), lastError: fresh, checkError: fresh })), 'not refreshed while open').toBe(b)
-    expect(voluumCheckBasisNext(b, account({ job: J('c1', 'failed'), checkError: fresh })), 'kept for the end').toBe(b)
+    expect(b).toEqual({ jobId: 'c1', lastError: tok(old) })
+    expect(voluumCheckBasisNext(b, account({ status: 'checking', job: J('c1', 'active'), lastError: old })), 'nothing moved: the same object').toBe(b)
+    expect(voluumCheckBasisNext(b, account({ status: 'checking', job: J('c1', 'active'), lastError: old, checkError: fresh })), '`checkError` is not part of the basis').toBe(b)
+    const moved = voluumCheckBasisNext(b, account({ status: 'checking', job: J('c1', 'active'), lastError: fresh }))
+    expect(moved, 'another job rewrote `lastError` while the check is open: that is the baseline now').toEqual({ jobId: 'c1', lastError: tok(fresh) })
+    expect(voluumCheckBasisNext(moved, account({ status: 'checking', job: J('c1', 'waiting'), lastError: null })), 'cleared while open').toEqual({ jobId: 'c1', lastError: '' })
+    expect(voluumCheckBasisNext(b, account({ job: J('c1', 'failed'), lastError: fresh })), 'job over: kept, a later write is the check\'s').toBe(b)
+    expect(voluumCheckBasisNext(b, account({ job: J('c1', 'failed'), checkError: fresh }))).toBe(b)
+    expect(voluumCheckBasisNext(b, account({ job: J('c1', 'cancelled'), lastError: fresh }))).toBe(b)
     expect(voluumCheckBasisNext(b, account({ job: J('c0', 'completed') }))).toBeNull()
     expect(voluumCheckBasisNext(b, account({ job: null }))).toBeNull()
-    expect(voluumCheckBasisNext(b, account({ status: 'checking', job: J('c2', 'pending') }))).toEqual({ jobId: 'c2', lastError: '', checkError: '' })
-    expect(voluumCheckBasisNext(null, account({ status: 'checking', job: J('c3', 'pending'), checkError: fresh }))).toEqual({ jobId: 'c3', lastError: '', checkError: tok(fresh) })
+    expect(voluumCheckBasisNext(b, account({ status: 'checking', job: J('c2', 'pending') }))).toEqual({ jobId: 'c2', lastError: '' })
   })
 
   it('`lastError` new = differs from the basis (inequality only): null → error, error → another write, error → cleared', () => {
@@ -540,21 +551,15 @@ describe('session check outcome — "written since the check began", without clo
     expect(voluumCheckErrorIsNew(account({ job: J('c1', 'failed'), checkError: fresh }), none), 'R13: a `checkError` is not a `lastError`').toBe(false)
   })
 
-  it('R13 — this check\'s `checkError`: set, the job `failed`, and not the one the job was first seen open with', () => {
-    const none = voluumCheckBasisNext(null, account({ status: 'checking', job: J('c1', 'active') }))
-    const stale = voluumCheckBasisNext(null, account({ status: 'checking', job: J('c1', 'active'), checkError: old }))
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: fresh }), none)).toEqual(fresh)
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed') }), none)).toBeNull()
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), lastError: fresh }), none), 'a `lastError` is not a `checkError`').toBeNull()
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: old }), stale), 'the earlier check\'s, read before the API cleared it').toBeNull()
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: { ...old, at: '2026-12-16T10:00:00.001Z' } }), stale), 'same code, another write').not.toBeNull()
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: fresh }), stale)).toEqual(fresh)
-    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: fresh }), null), 'never seen open: cleared at the accept, so it is this check\'s').toEqual(fresh)
-    expect(voluumCheckOwnError(account({ job: J('c2', 'failed'), checkError: old }), stale), 'a basis of another job says nothing').toEqual(old)
+  it('R13 — this check\'s `checkError`: set, and the job `failed` (the API clears it in the update that binds the job — T30: no basis needed)', () => {
+    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: fresh }))).toEqual(fresh)
+    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), checkError: old }))).toEqual(old)
+    expect(voluumCheckOwnError(account({ job: J('c1', 'failed') }))).toBeNull()
+    expect(voluumCheckOwnError(account({ job: J('c1', 'failed'), lastError: fresh })), 'a `lastError` is not a `checkError`').toBeNull()
     for (const status of ['pending', 'waiting', 'active', 'completed', 'cancelled'] as const) {
-      expect(voluumCheckOwnError(account({ job: J('c1', status), checkError: fresh }), none), status).toBeNull()
+      expect(voluumCheckOwnError(account({ job: J('c1', status), checkError: fresh })), status).toBeNull()
     }
-    expect(voluumCheckOwnError(account({ job: null, checkError: fresh }), none)).toBeNull()
+    expect(voluumCheckOwnError(account({ job: null, checkError: fresh }))).toBeNull()
   })
 
   it('only a FAILED check whose outcome (its `checkError`, or a new `lastError`) is missing waits — 10 s, then the loop ends with what it has', () => {
@@ -568,11 +573,12 @@ describe('session check outcome — "written since the check began", without clo
     const had = voluumCheckBasisNext(null, account({ status: 'checking', job: J('c1', 'active'), lastError: old }))
     expect(voluumCheckAwaitsOutcome(account({ status: 'error', job: J('c1', 'failed'), lastError: old }), had)).toBe(true)
     expect(voluumCheckAwaitsOutcome(account({ status: 'error', job: J('c1', 'failed'), lastError: old, checkError: fresh }), had)).toBe(false)
-    // the earlier check's `checkError`, still there in the first open view, is not this check's outcome
-    const stale = voluumCheckBasisNext(null, account({ status: 'checking', job: J('c1', 'active'), checkError: old }))
-    expect(voluumCheckAwaitsOutcome(account({ job: J('c1', 'failed'), checkError: old }), stale)).toBe(true)
-    expect(voluumCheckAwaitsOutcome(account({ job: J('c1', 'failed'), checkError: null }), stale), 'cleared, this check\'s not written yet').toBe(true)
-    expect(voluumCheckAwaitsOutcome(account({ job: J('c1', 'failed'), checkError: fresh }), stale)).toBe(false)
+    // T30: a `lastError` another job wrote while the check was open is in the baseline — it does not end the wait
+    const queued = voluumCheckBasisNext(none, account({ status: 'checking', job: J('c1', 'waiting'), lastError: fresh }))
+    expect(voluumCheckAwaitsOutcome(account({ status: 'needsLogin', job: J('c1', 'failed'), lastError: fresh }), queued)).toBe(true)
+    expect(voluumCheckOutcomeWait(account({ status: 'needsLogin', job: J('c1', 'failed'), lastError: fresh }), queued)).toEqual({ maxMs: 10_000, onExpiry: 'end' })
+    expect(voluumCheckAwaitsOutcome(account({ status: 'needsLogin', job: J('c1', 'failed'), lastError: fresh, checkError: old }), queued), 'its `checkError` ends it').toBe(false)
+    expect(voluumCheckAwaitsOutcome(account({ status: 'error', job: J('c1', 'failed'), lastError: old }), queued), 'a write after the last open view ends it (verdict)').toBe(false)
     expect(voluumCheckOutcomeWait(account({ job: J('c1', 'cancelled') }), none), 'a cancelled check writes nothing').toBeNull()
     expect(voluumCheckOutcomeWait(account({ job: J('c1', 'completed') }), none), 'a completed check wrote the account before it completed').toBeNull()
     expect(voluumCheckOutcomeWait(account({ status: 'checking', job: J('c1', 'active') }), none)).toBeNull()

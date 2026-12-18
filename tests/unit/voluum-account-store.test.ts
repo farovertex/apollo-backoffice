@@ -334,18 +334,55 @@ describe('session check that failed without a verdict — `checkError` (T24, con
     expect(p.toasts).toEqual([{ ok: false, description: PROFILE_BUSY }, { ok: false, description: PROFILE_BUSY }])
   })
 
-  it('a `checkError` left by an EARLIER check and still there in the first open view is never this check\'s reason — whatever the two hosts\' times say', () => {
-    for (const oldAt of [API(1), AHEAD(30)]) { // older than the job, and (skewed) "newer" than it
-      const p = page()
-      const old = err('browserUnreachable', oldAt)
-      p.read(account({ job: checkJob('C0', 'failed', API(0)), checkError: old }))
-      p.read(checking('C1', { checkError: old })) // a check started elsewhere, read before the API cleared the field
-      expect(p.pollAnswer(account({ job: checkJob('C1', 'failed'), checkError: old })), oldAt).toBe('waiting')
-      expect(p.pollAnswer(account({ job: checkJob('C1', 'failed') })), 'cleared, not written yet').toBe('waiting')
-      expect(p.toasts).toEqual([])
-      expect(p.pollAnswer(account({ job: checkJob('C1', 'failed'), checkError: err('profileBusy', BEHIND(11)) }))).toBe('ended')
-      expect(p.toasts, oldAt).toEqual([{ ok: false, description: PROFILE_BUSY }])
-    }
+  it('T30 (fourth review): a set job rewrites `lastError` while the check is still queued → the check\'s own `checkError` is announced, not the set\'s reason', () => {
+    const p = page()
+    const gate = err('voluumPageChanged', API(1), 'session gate: old')
+    p.read(account({ status: 'error', job: checkJob('C0', 'failed', API(0)), lastError: gate }))
+    p.acted(checking('C1', { lastError: gate })) // the 202; a `voluumSetCreate` job is ahead of the check on the central profile
+    const setsReason = err('voluumSessionExpired', API(11), 'set: session expired') // the set job failed → account `needsLogin` + this `lastError`
+    expect(p.pollAnswer(checking('C1', { lastError: setsReason }))).toBe('continue') // the check is still open: the write is seen as the baseline
+    // the poll tick between "check job → failed" and "account ← checkError": job over, `lastError` is the set job\'s
+    expect(p.pollAnswer(account({ status: 'needsLogin', job: checkJob('C1', 'failed'), lastError: setsReason }))).toBe('waiting')
+    expect(p.waitedMs).toBe(VOLUUM_CHECK_OUTCOME_WAIT_MS)
+    expect(p.toasts, 'the set\'s reason must not be said as the check\'s').toEqual([])
+    expect(p.polling).toBe(true)
+    expect(p.pollAnswer(account({ status: 'needsLogin', job: checkJob('C1', 'failed'), lastError: setsReason, checkError: err('profileBusy', BEHIND(14)) }))).toBe('ended')
+    expect(p.toasts).toEqual([{ ok: false, description: PROFILE_BUSY }])
+    expect(p.view.status, 'the strip keeps the status and `lastError` the set job wrote').toBe('needsLogin')
+    expect(p.view.lastError).toEqual(setsReason)
+  })
+
+  it('T30: … and when the check\'s outcome never comes, the 10 s wait ends on the generic line — still not the set\'s reason', () => {
+    const p = page()
+    p.read(account())
+    p.acted(checking('C1'))
+    const setsReason = err('voluumSessionExpired', API(11), 'set: session expired')
+    expect(p.pollAnswer(checking('C1', { lastError: setsReason }))).toBe('continue')
+    const last = p.send()
+    expect(p.pollAnswer(account({ status: 'needsLogin', job: checkJob('C1', 'failed'), lastError: setsReason }), last)).toBe('waiting')
+    p.waitRanOut(last)
+    expect(p.toasts).toEqual([{ ok: false, description: VOLUUM_CHECK_FAILED_TEXT }])
+  })
+
+  it('T30: a verdict written after the check ended is still said as the check\'s, also on top of a set job\'s earlier write', () => {
+    const p = page()
+    p.read(account())
+    p.acted(checking('C1'))
+    const setsReason = err('voluumPageChanged', API(11), 'session gate: set')
+    expect(p.pollAnswer(checking('C1', { lastError: setsReason }))).toBe('continue')
+    expect(p.pollAnswer(account({ status: 'error', job: checkJob('C1', 'failed'), lastError: setsReason }))).toBe('waiting')
+    expect(p.pollAnswer(account({ status: 'needsLogin', job: checkJob('C1', 'failed'), lastError: err('voluumSessionExpired', API(14)) }))).toBe('ended')
+    expect(p.toasts).toHaveLength(1)
+    expect(p.toasts[0]!.description).toContain('ให้คนเปิดโปรไฟล์ voluum-central-x7k2 แล้วเข้าสู่ระบบ Voluum')
+  })
+
+  it('T30: a check that failed with a `checkError` seen on the very first view of the failed job (no wait) — the API cleared any earlier one when it accepted the check', () => {
+    const p = page()
+    p.read(account({ job: checkJob('C0', 'failed', API(0)), checkError: err('browserUnreachable', API(1)) }))
+    p.acted(checking('C1')) // the 202: `checkError: null` — written in the update that bound C1
+    expect(p.view.checkError).toBeNull()
+    expect(p.pollAnswer(account({ job: checkJob('C1', 'failed'), checkError: err('profileBusy', BEHIND(14)) }))).toBe('ended')
+    expect(p.toasts).toEqual([{ ok: false, description: PROFILE_BUSY }])
   })
 
   it('the outcome never comes (10 s): the loop ends with the generic line — not with the standing `lastError`', () => {

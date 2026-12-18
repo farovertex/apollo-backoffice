@@ -13,8 +13,9 @@
  * **The end of a session check.** The account loop ends when the check job is over **and its outcome is in the view**:
  * the API marks a job `failed` first and writes the account a moment after, so a `failed` check keeps its loop
  * (`outcomeWait`, ≤ `VOLUUM_CHECK_OUTCOME_WAIT_MS`) until the view carries this check's `checkError` (contract v1.4 R13:
- * it ended without a verdict — status and `lastError` untouched) or a `lastError` that is no longer the one the check
- * began with (it ended with a verdict). `pollEnded` then gives the page either "follow again" (the loop ended on an
+ * it ended without a verdict — status and `lastError` untouched) or a `lastError` that differs from the one in the last
+ * view that still showed the check open (it ended with a verdict; T30: a `lastError` that another job — a set on the
+ * same profile — rewrote while the check was open belongs to that baseline, it neither ends the wait nor is the toast's reason). `pollEnded` then gives the page either "follow again" (the loop ended on an
  * older answer while a check is still running or still without its outcome) or the toast of the end — always read
  * from the **stored** view, which is the loop's last answer unless that one was older.
  */
@@ -44,7 +45,7 @@ export type VoluumAccountPollEnd
 
 export function useVoluumAccountStore(o: VoluumAccountStoreOptions) {
   const account = ref<VoluumAccountView | null>(null)
-  /** the `checkError` / `lastError` the check job in the stored view was first seen open with (`voluumCheckBasisNext`) */
+  /** the `lastError` of the last stored view that showed the check job open (`voluumCheckBasisNext`) */
   let basis: VoluumCheckBasis | null = null
 
   function store(view: VoluumAccountView) {

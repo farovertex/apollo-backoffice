@@ -290,18 +290,22 @@ export function voluumSetAnswerApplies(
 // ── session check: its outcome and its end toast ─────────────────────────────────────────────────────────────────────
 
 /**
- * What the account carried when its check job was **first seen open** (the 202 of "ตรวจ session", or the first
- * `checking` view of a check started elsewhere): its `checkError` (contract v1.4 R13) and its `lastError`. "Was this
- * error written since the check began?" is answered against it by inequality of the API's own value — not by comparing
- * an error's `at` (the outcome writer's clock) with `job.queuedAt` (the API's clock), which T20 did. First seen, not
- * last seen: it holds whether the API writes the account after or just before it marks the job `failed`.
+ * What the account's `lastError` was in the **last view that still showed the check job open** (the 202 of "ตรวจ session",
+ * or the first `checking` view of a check started elsewhere, then refreshed by every later stored view of the same job
+ * while it is still open — `voluumCheckBasisNext`). "Was this error written by the check's end?" is answered against it
+ * by inequality of the API's own value — not by comparing an error's `at` (the outcome writer's clock) with
+ * `job.queuedAt` (the API's clock), which T20 did. Why the last open view and not the first (T30, fourth review): the API
+ * marks a check job `failed` **first** and writes the account after, so whatever `lastError` the account got while the
+ * check was still open is not the check's — typically a `voluumSetCreate` job that failed on the same central profile
+ * while the check was queued (it rewrites `lastError` and the status). It belongs to the baseline, not to the check.
+ *
+ * (T30 also dropped the `checkError` half of the basis: the API clears `checkError` in the very update that binds the new
+ * `jobId`, so no view of a new check job ever carries an earlier check's `checkError`.)
  */
 export interface VoluumCheckBasis {
   jobId: string
-  /** `voluumErrorToken` of that view's `lastError` */
+  /** `voluumErrorToken` of the `lastError` in the last view that showed this job open */
   lastError: string
-  /** `voluumErrorToken` of that view's `checkError` (`''` in the 202: the API clears it when a check is accepted) */
-  checkError: string
 }
 
 type CheckView = Pick<VoluumAccountView, 'job' | 'lastError'> & { checkError?: VoluumLastError | null }
@@ -310,15 +314,24 @@ function voluumErrorToken(e: VoluumLastError | null | undefined): string {
   return e ? `${e.code}\n${e.at}` : ''
 }
 
-/** the basis after one more stored view of the account: taken at a job's first open view, kept until another job shows */
+/**
+ * the basis after one more stored view of the account: taken at a job's first open view; while that job is still open
+ * each stored view moves the baseline to its `lastError` (the same object when nothing moved); once the job is over it
+ * is kept as it was. Another job → a new basis, or `null` when that job was never seen open.
+ */
 export function voluumCheckBasisNext(basis: VoluumCheckBasis | null, view: CheckView): VoluumCheckBasis | null {
   const job = view.job
   if (!job) return null
-  if (basis?.jobId === job.id) return basis
-  return voluumJobIsOpen(job) ? { jobId: job.id, lastError: voluumErrorToken(view.lastError), checkError: voluumErrorToken(view.checkError) } : null
+  const lastError = voluumErrorToken(view.lastError)
+  if (basis?.jobId === job.id) return voluumJobIsOpen(job) && basis.lastError !== lastError ? { jobId: job.id, lastError } : basis
+  return voluumJobIsOpen(job) ? { jobId: job.id, lastError } : null
 }
 
-/** `true` / `false` = the view's `lastError` differs / does not differ from the one its job was first seen open with; `null` = that job was never seen open */
+/**
+ * `true` / `false` = the view's `lastError` differs / does not differ from the one in the last view that showed the job
+ * open — i.e. it was written after the job ended (the verdict of a check that read the page); `null` = that job was
+ * never seen open
+ */
 export function voluumCheckErrorIsNew(view: CheckView, basis: VoluumCheckBasis | null | undefined): boolean | null {
   const job = view.job
   if (!job || !basis || basis.jobId !== job.id) return null
@@ -326,17 +339,14 @@ export function voluumCheckErrorIsNew(view: CheckView, basis: VoluumCheckBasis |
 }
 
 /**
- * contract v1.4 R13 — the view's `checkError` when it is **this check's**: the check job is `failed`, the field is set
- * and it is not the one the account still carried when this job was first seen open. The API clears `checkError` when
- * a check is accepted, so one that is there after the check failed was written by that check; the comparison with the
- * first open view only covers a read that fell between "new job" and "cleared". `null` = none (a check that ended with
- * a verdict, one whose outcome is not written yet, a cancelled / completed one, an API without the field).
+ * contract v1.4 R13 — the view's `checkError` when it is **this check's**: the check job is `failed` and the field is
+ * set. The API clears `checkError` in the same conditional update that binds the check's `jobId`, so a view of this job
+ * never carries an earlier check's. `null` = none (a check that ended with a verdict, one whose outcome is not written
+ * yet, a cancelled / completed one, an API without the field).
  */
-export function voluumCheckOwnError(view: CheckView, basis: VoluumCheckBasis | null | undefined): VoluumLastError | null {
+export function voluumCheckOwnError(view: CheckView): VoluumLastError | null {
   const e = view.checkError
-  if (!e || view.job?.status !== 'failed') return null
-  if (basis && basis.jobId === view.job.id && voluumErrorToken(e) === basis.checkError) return null
-  return e
+  return e && view.job?.status === 'failed' ? e : null
 }
 
 /**
@@ -350,11 +360,13 @@ export const VOLUUM_CHECK_OUTCOME_WAIT_MS = 10_000
 
 /**
  * a failed check whose outcome is not in the view yet: neither its own `checkError` (no verdict) nor a `lastError`
- * written since it began (verdict). A `cancelled` check writes nothing, a completed one wrote the account before it
- * completed — neither waits.
+ * written after the job's last open view (verdict). The end is the check job's own end plus what the check wrote: a
+ * `lastError` that another job rewrote while this check was open is in the baseline and neither ends the wait nor says
+ * why the check ended. A `cancelled` check writes nothing, a completed one wrote the account before it completed —
+ * neither waits.
  */
 export function voluumCheckAwaitsOutcome(view: CheckView, basis: VoluumCheckBasis | null | undefined): boolean {
-  return view.job?.status === 'failed' && !voluumCheckOwnError(view, basis) && voluumCheckErrorIsNew(view, basis) === false
+  return view.job?.status === 'failed' && !voluumCheckOwnError(view) && voluumCheckErrorIsNew(view, basis) === false
 }
 
 /** `awaitOutcome` of the account loop (`useMssgPoll`): bounded; when it runs out the loop ends with what it has */
@@ -390,9 +402,10 @@ export interface VoluumCheckEndText {
  *     `voluumTimeout`, …) → the text of `checkError.code` (R5 texts). `lastError` is not read for it: it is the reason
  *     of the standing status, an earlier check's;
  *   - job `failed` without one → the check ended with a verdict: the text of the `lastError` it wrote with the status
- *     (`voluumSessionExpired` → `needsLogin`, `voluumPageChanged` → `error`); the generic line when there is none, or
- *     when the one in the view is the one the account already carried when this check began (this check's outcome was
- *     not written within the wait);
+ *     (`voluumSessionExpired` → `needsLogin`, `voluumPageChanged` → `error`) — only a `lastError` that differs from the
+ *     one in the last view that showed the check open (T30: a `lastError` another job wrote while the check was queued
+ *     is not the check's); the generic line when there is none, when it is the one the account already carried, or when
+ *     the check was never seen open here (nothing to tell it by);
  *   - job `cancelled` → the generic line (a cancelled check writes nothing; an error in the view is an earlier check's);
  *   - else by the status: `connected` = success · `needsLogin` = the login line · `error` = its code's text.
  * Nothing here compares two times.
@@ -403,9 +416,9 @@ export function voluumCheckEnd(view: VoluumAccountView, basis?: VoluumCheckBasis
   const ctx = { profileName: voluumProfileName(view), voluumWorkspace: view.voluumWorkspace }
   const err = view.lastError
   if (jobStatus === 'failed') {
-    const noVerdict = voluumCheckOwnError(view, basis)
+    const noVerdict = voluumCheckOwnError(view)
     if (noVerdict) return { ok: false, title, description: voluumErrorText(noVerdict, ctx) }
-    const own = !!err && voluumCheckErrorIsNew(view, basis) !== false
+    const own = !!err && voluumCheckErrorIsNew(view, basis) === true
     return { ok: false, title, description: own ? voluumErrorText(err, ctx) : VOLUUM_CHECK_FAILED_TEXT }
   }
   if (jobStatus === 'cancelled') return { ok: false, title, description: VOLUUM_CHECK_FAILED_TEXT }
