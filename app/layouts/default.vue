@@ -204,6 +204,16 @@ const links = computed(() => [[{
         open.value = false
       }
     }, {
+      // FEAT-111 — TikTok Events test runner, directly after Pixel; same GOD/Admin gate (Payment: no item, the page
+      // reuses `mssg-pages-access`, the API answers 403). Explicit `value` so the item never moves another group's key
+      value: 'tiktok-events',
+      label: 'TikTok Events',
+      icon: 'i-lucide-radio-tower',
+      to: '/tiktok-events',
+      onSelect: () => {
+        open.value = false
+      }
+    }, {
       // FEAT-094 — admin challenge page, directly after Posts; same role gate (spec "UI behaviour")
       label: 'Challenge',
       icon: 'i-lucide-trophy',
@@ -215,6 +225,9 @@ const links = computed(() => [[{
   : []), ...(canSeeCashier.value
   ? [{
       // FEAT-021 — Cashier → Top-ups (AC-18); GOD / Payment / Admin, Admin read-only inside the page
+      // BUG-154 — explicit `value`: UNavigationMenu keys a group's open state by `value`, else by its index, and reads
+      // `defaultOpen` once at mount, so an item added above later (FEAT-110 "Voluum") left the open key on another index
+      value: 'cashier',
       label: 'Cashier',
       icon: 'i-lucide-wallet',
       type: 'trigger' as const,
