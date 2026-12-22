@@ -5,7 +5,7 @@ import type { FouralinkTrackingSettingView } from '#shared/types/tracking-domain
  * `settings.vue` calls `refresh()` (GOD only: an Admin never causes the 403 request); `settings/tracking-domains.vue`
  * calls `set()` after every successful read / write of the switch, so the tab appears / disappears without a reload.
  * A failed or unanswered read is off (no tab, no toast, no console error). A read that was started before a `set()`
- * never overwrites it (`version`).
+ * never overwrites it (`version`, bumped by every `set()`; exposed read-only for followers of the confirmed value).
  */
 export function useTrackingTabSwitch() {
   const enabled = useState<boolean>('fouralink-tracking-tab:enabled', () => false)
@@ -28,5 +28,7 @@ export function useTrackingTabSwitch() {
     enabled.value = value
   }
 
-  return { enabled, set, refresh }
+  // FEAT-110 T20: `version` is exposed read-only so a follower (the Voluum nav item, `useVoluumNavShown`) watches the
+  // confirmed changes without declaring this state key a second time
+  return { enabled, version: readonly(version), set, refresh }
 }
